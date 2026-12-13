@@ -1,0 +1,27 @@
+name: Exadel CI
+
+# Build-and-test verification for the Exadel copy. Self-contained by design:
+# GitHub-hosted runners, no secrets, no reusable workflows from another
+# organisation, and nothing fetched from the upstream repository.
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: uv sync --frozen --all-extras --all-packages
+      # Mirrors upstream's `make test`: pytest under xdist. Serial runs exceed
+      # 40 minutes, so the parallel form is what makes this viable in CI.
+      - name: Tests
+        run: uv run pytest -n auto --dist=loadgroup --durations=20
