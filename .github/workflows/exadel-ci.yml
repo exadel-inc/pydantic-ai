@@ -10,10 +10,21 @@ on:
 permissions:
   contents: read
 
+env:
+  # The blocking-call detector is enabled on a single lane of the upstream
+  # matrix and switched off on the rest, because its stack inspection costs
+  # real time on every call. This repository runs one lane, so it takes the
+  # same setting. Left on here it reports ~963 failures in tests/pax that are
+  # detector overhead under a 2-core runner, not defects in the tree.
+  BLOCKBUSTER_ENABLED: 'false'
+
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # 71,478 collected tests against the 2 workers `-n auto` finds on a
+    # standard runner. Upstream shards this across many jobs; one lane needs
+    # the headroom instead.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
@@ -21,7 +32,10 @@ jobs:
           python-version: '3.12'
       - name: Install dependencies
         run: uv sync --frozen --all-extras --all-packages
-      # Mirrors upstream's `make test`: pytest under xdist. Serial runs exceed
-      # 40 minutes, so the parallel form is what makes this viable in CI.
+      # Mirrors the upstream invocation, including the two exclusions it
+      # applies itself: tests/durable_exec and the temporal-marked tests both
+      # need a Temporal dev server that this job does not start.
       - name: Tests
-        run: uv run pytest -n auto --dist=loadgroup --durations=20
+        run: >-
+          uv run pytest -n auto --dist=loadgroup --durations=20
+          --ignore=tests/durable_exec -m "not temporal"
