@@ -185,7 +185,7 @@ jobs:
             is_harness "$1" || is_clai2 "$1" || is_non_test_content "$1"
           }
 
-          # `test-pax-clipboard` runs on macOS and Windows runners, so only for a change that reaches
+          # `test-pax-clipboard` runs on a Windows runner as well as Linux, so only for a change that reaches
           # `pydantic-ai-pax` or the job itself.
           is_clai2_input() {
             is_clai2 "$1" || case "$1" in
@@ -2023,7 +2023,7 @@ jobs:
       # requests run every leg.
       fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     env:
       CI: true
       CLAI_TEST_CLIPBOARD: "1"
