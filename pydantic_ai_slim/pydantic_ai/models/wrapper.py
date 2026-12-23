@@ -16,9 +16,9 @@ from .._run_context import RunContext
 from .._warnings import PydanticAIDeprecationWarning
 from ..messages import ModelMessage, ModelResponse, ModelResponsePart
 from ..native_tools import AbstractNativeTool
-from ..profiles import ModelProfile
+from ..profiles import ModelProfile, ToolAdditionMode, ToolDeferralMode
 from ..providers import Provider
-from ..settings import ModelSettings, ThinkingEffort
+from ..settings import ModelSettingName, ModelSettings, ThinkingEffort
 from ..usage import RequestUsage
 from . import (
     KnownModelName,
@@ -331,6 +331,37 @@ class WrapperModel(Model):
         # `UsageLimits.count_tokens_before_request` — which prefers the URL over the provider name,
         # so a wrapped model prices the same as an unwrapped one only once this forwards.
         return self.wrapped.base_url
+
+    # `Model` defines the members below itself, as properties, class variables or a classmethod, so without these
+    # overrides normal attribute lookup answers them with the base defaults and `__getattr__` never forwards. The
+    # class variables and the classmethod become instance-level here, since only an instance has a wrapped model.
+
+    @property
+    def tool_deferral_mode(self) -> ToolDeferralMode | None:
+        return self.wrapped.tool_deferral_mode
+
+    @property
+    def tool_addition_mode(self) -> ToolAdditionMode | None:
+        return self.wrapped.tool_addition_mode
+
+    @property
+    def supported_tool_deferral_modes(self) -> frozenset[ToolDeferralMode]:  # type: ignore[override]
+        return self.wrapped.supported_tool_deferral_modes
+
+    @property
+    def supported_tool_addition_modes(self) -> frozenset[ToolAdditionMode]:  # type: ignore[override]
+        return self.wrapped.supported_tool_addition_modes
+
+    @property
+    def compaction_retains_standing_prompt(self) -> bool:  # type: ignore[override]
+        return self.wrapped.compaction_retains_standing_prompt
+
+    @property
+    def unsupported_settings(self) -> frozenset[ModelSettingName]:  # type: ignore[override]
+        return self.wrapped.unsupported_settings
+
+    def supported_native_tools(self) -> frozenset[type[AbstractNativeTool]]:  # type: ignore[override]
+        return self.wrapped.supported_native_tools()
 
     def __getattr__(self, item: str):
         if item == 'wrapped':

@@ -24,6 +24,12 @@ from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.usage import UsageLimits
 from tests._timeouts import READINESS_WAIT_TIMEOUT
 
+from .conftest import try_import
+
+with try_import() as openai_available:
+    from pydantic_ai.models.openai import OpenAIResponsesModel
+    from pydantic_ai.providers.openai import OpenAIProvider
+
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
 
@@ -509,6 +515,21 @@ class TestConcurrencyLimitedModel:
 
         assert model.model_name == 'custom-test'
         assert model.system == 'test'
+
+    @pytest.mark.skipif(not openai_available(), reason='openai not installed')
+    async def test_model_class_members_delegated(self):
+        """Members `Model` defines itself, which `__getattr__` never sees, answer from the wrapped model."""
+        base_model = OpenAIResponsesModel('gpt-5', provider=OpenAIProvider(api_key='test'))
+        model = ConcurrencyLimitedModel(base_model, limiter=5)
+
+        assert model.tool_deferral_mode == base_model.tool_deferral_mode == 'with_tool_search'
+        assert model.tool_addition_mode == base_model.tool_addition_mode == 'with_definitions'
+        assert model.supported_tool_deferral_modes == base_model.supported_tool_deferral_modes
+        assert model.supported_tool_addition_modes == base_model.supported_tool_addition_modes
+        assert model.unsupported_settings == base_model.unsupported_settings
+        assert model.compaction_retains_standing_prompt is True
+        assert model.supported_native_tools() == base_model.supported_native_tools()
+        assert model.supported_native_tools()
 
 
 @pytest.mark.parametrize('anyio_backend', ['asyncio'])
