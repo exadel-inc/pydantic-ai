@@ -773,7 +773,7 @@ job runs on its fallback label: `ubuntu-24.04` for `test-all-extras` and the job
   for the embedded Hatchet engine, and several harness integration jobs start Docker containers.
 - GitHub passes no configuration variables to a run for a pull request from a fork. Those runs
   use the fallback labels.
-- The Linux leg of `test-pax-clipboard` reads the variable. Its macOS and Windows legs stay on
+- The Linux leg of `test-pax-clipboard` reads the variable. Its Windows leg stays on
   GitHub's runners.
 
 The release and docs-deploy jobs run only in pydantic/pydantic-ai, so a tag pushed to a copy
