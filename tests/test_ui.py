@@ -47,6 +47,7 @@ from pydantic_ai.messages import (
     PartDeltaEvent,
     PartEndEvent,
     PartStartEvent,
+    SpeechPart,
     SystemPromptPart,
     TextPart,
     TextPartDelta,
@@ -4129,6 +4130,18 @@ def test_messages_builder_copies_parts_it_did_not_make():
     assert own_parts == [TextPart('a')]
     assert message.parts == [TextPart('a'), TextPart('b'), TextPart('c')]
     assert builder.last_modified(checkpoint, of_type=ModelResponse) is message
+
+
+def test_messages_builder_routes_speech_part_by_speaker():
+    builder = MessagesBuilder()
+    builder.add(SpeechPart(speaker='user', transcript='hi'))
+    builder.add(SpeechPart(speaker='assistant', transcript='hello'))
+
+    request, response = builder.messages
+    assert isinstance(request, ModelRequest)
+    assert request.parts == [SpeechPart(speaker='user', transcript='hi')]
+    assert isinstance(response, ModelResponse)
+    assert response.parts == [SpeechPart(speaker='assistant', transcript='hello')]
 
 
 KEEPALIVE = ': keepalive\n\n'
