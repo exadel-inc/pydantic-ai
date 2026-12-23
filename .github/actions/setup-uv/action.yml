@@ -40,6 +40,11 @@ runs:
       continue-on-error: true
       uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       with:
+        # Pinned: without `version`, setup-uv takes the latest uv that satisfies `required-version`.
+        # uv 0.14.0 fails `uv run --script` on a script that has no lockfile when `UV_FROZEN=1`, which
+        # `ci.yml` sets for the whole run; 0.13.7 only warns. Bump it once the two scripts under
+        # `src/pydantic_ai_harness/scripts/` that `ci.yml` runs this way have a `.py.lock` beside them.
+        version: "0.13.7"
         python-version: ${{ inputs.python-version }}
         enable-cache: ${{ inputs.enable-cache }}
         cache-suffix: ${{ inputs.cache-suffix }}
@@ -49,6 +54,7 @@ runs:
     - if: steps.first-attempt.outcome == 'failure'
       uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       with:
+        version: "0.13.7" # see the pin above
         python-version: ${{ inputs.python-version }}
         enable-cache: ${{ inputs.enable-cache }}
         cache-suffix: ${{ inputs.cache-suffix }}
