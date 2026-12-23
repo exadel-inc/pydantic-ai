@@ -580,17 +580,8 @@ jobs:
       # Run inside `quality checks`, which finishes several minutes before the test/coverage critical path.
       - name: Check public API compatibility with the latest release
         env:
-          GH_TOKEN: ${{ github.token }}
           UV_NO_SYNC: "1"
         run: |
-          # Exclude the tag being built: once its GitHub release exists, `gh release view`
-          # would otherwise compare the release to itself and make this gate a no-op.
-          # Try the highest versions first, not the newest: a V1 maintenance release can be published last.
-          candidates=$(gh release list --repo pydantic/pydantic-ai --limit 1000 \
-            --exclude-drafts --exclude-pre-releases --json tagName \
-            | jq -r --arg current "$GITHUB_REF_NAME" \
-              'map(select(.tagName != $current and (.tagName | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))))
-               | sort_by(.tagName | ltrimstr("v") | split(".") | map(tonumber)) | reverse | .[].tagName')
           # Compare against the highest release this commit contains. A release tagged at main's head is
           # not in a branch cut before it, or in an older main commit re-run afterwards, and comparing
           # those against it reports everything it added as removed. The shallow checkout lacks the
@@ -602,6 +593,11 @@ jobs:
           git -C "$ancestry" fetch --quiet --filter=tree:0 --no-tags \
             "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA" 'refs/tags/v*:refs/tags/v*'
           release_tag=
+          # The baseline is a stable release tag of this repository. Highest versions first, not the
+          # newest tag: a V1 maintenance release can be tagged last. Exclude the tag being built, which
+          # would otherwise be compared with itself.
+          candidates=$(git -C "$ancestry" tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-version:refname \
+            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -vxF "$GITHUB_REF_NAME" || true)
           for tag in $candidates; do
             if git -C "$ancestry" merge-base --is-ancestor "$tag" "$GITHUB_SHA"; then
               release_tag=$tag
