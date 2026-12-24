@@ -1065,6 +1065,16 @@ def _runtime_failure_retry(error: MontyFailure, execution: RunCodeExecution, *, 
         # would otherwise reconstruct from.
         message += _started_calls_note(execution)
     message += reset_advice
+    if (
+        'NameError' in error.exception_types
+        and (match := re.fullmatch(r"name '(\w+)' is not defined", error.message))
+        and (module := match[1]) in _SANDBOX_MODULES
+    ):
+        # A hint, not an auto-import: the harness can't see names earlier snippets defined. `fullmatch` skips
+        # a message Monty already ends with its own "Did you forget to import" hint, which it gives for some modules.
+        message += (
+            f'\n\n`{module}` is a standard library module the sandbox provides; add `import {module}` before using it.'
+        )
     if 'RuntimeError' in error.exception_types and re.fullmatch(r'suspension limit [0-9]+ exceeded', error.message):
         # Monty has no typed marker for this limit, and unlike a timeout it has a
         # traceback. Keep the advice conditional: a tool could raise the same text.

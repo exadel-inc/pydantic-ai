@@ -3785,6 +3785,32 @@ class TestCodeMode:
         with pytest.raises(ModelRetry, match='Runtime error'):
             await wrapper.call_tool('run_code', {'code': 'await nonexistent_tool(x=1)'}, ctx, run_code)
 
+    async def test_name_error_for_unimported_sandbox_module_hints_import(self) -> None:
+        """A `NameError` for a sandbox module the snippet didn't import tells the model to import it."""
+        codes = iter(['x = 1', 'math.sqrt(4)', 'undefined_var'])
+        retries: list[str] = []
+
+        def model_fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            last_request = messages[-1]
+            assert isinstance(last_request, ModelRequest)
+            retries.extend(
+                str(part.content)
+                for part in last_request.parts
+                if isinstance(part, ToolReturnPart) and part.outcome == 'retried'
+            )
+            if (code := next(codes, None)) is not None:
+                return ModelResponse(parts=[ToolCallPart('run_code', {'code': code})])
+            return ModelResponse(parts=[TextPart('done')])
+
+        agent: Agent[object, str] = Agent(FunctionModel(model_fn), capabilities=[CodeMode[object]()])
+        await agent.run('go')
+        module_retry, other_retry = retries
+        assert module_retry.endswith(
+            "NameError: name 'math' is not defined\n\n"
+            '`math` is a standard library module the sandbox provides; add `import math` before using it.'
+        )
+        assert other_retry.endswith("NameError: name 'undefined_var' is not defined")
+
     async def test_positional_args_rejected(self) -> None:
         """Calling a tool with positional args surfaces as ModelRetry.
 
