@@ -2027,12 +2027,14 @@ async def test_a_session_reads_skills_from_its_own_repository(tmp_path: Path, mo
 
 
 @pytest.mark.parametrize('stock', [False, True])
-async def test_untrusted_acp_session_still_loads_user_global_instructions(tmp_path: Path, stock: bool) -> None:
+async def test_untrusted_acp_session_still_loads_user_global_instructions(
+    tmp_path: Path, fake_home: Path, stock: bool
+) -> None:
     """An untrusted ACP folder loads saved `repo_context.global_file_paths` as operator instructions, not repo `AGENTS.md`."""
-    claude = Path.home() / '.claude' / 'CLAUDE.md'
+    claude = fake_home / '.claude' / 'CLAUDE.md'
     claude.parent.mkdir(parents=True, exist_ok=True)
     claude.write_text('Global ACP rule.\n')
-    custom = Path.home() / 'dotfiles' / 'AGENTS.md'
+    custom = fake_home / 'dotfiles' / 'AGENTS.md'
     custom.parent.mkdir(parents=True, exist_ok=True)
     custom.write_text('Custom ACP rule.\n')
     opened = tmp_path / 'untrusted-repo'

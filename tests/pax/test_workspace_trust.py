@@ -768,8 +768,8 @@ def test_outside_a_repository_a_decision_covers_subfolders(tmp_path: Path) -> No
     assert WorkspaceTrust.saved(store, parent / 'drafts').trusted
 
 
-async def test_trust_in_the_home_folder_holds_for_the_session_only(tmp_path: Path) -> None:
-    home = Path.home().resolve()
+async def test_trust_in_the_home_folder_holds_for_the_session_only(tmp_path: Path, fake_home: Path) -> None:
+    home = fake_home.resolve()
     home.mkdir(parents=True, exist_ok=True)
     store = SettingsStore(tmp_path / 'config.db')
     shell = shell_in(home, store)
@@ -890,7 +890,9 @@ async def test_web_launch_names_an_undecided_folder(tmp_path: Path, monkeypatch:
     assert undecided_notice(None) is None
 
 
-async def test_trust_changes_reach_other_live_sessions_in_the_same_process(repository: Path, tmp_path: Path) -> None:
+async def test_trust_changes_reach_other_live_sessions_in_the_same_process(
+    repository: Path, tmp_path: Path, fake_home: Path
+) -> None:
     """`/trust` in one session updates every other live session sharing its scope, including repo subfolders and `$HOME`."""
     store = SettingsStore(tmp_path / 'config.db')
     process: ClaiProcess[None] = ClaiProcess.open(store)
@@ -969,7 +971,7 @@ async def test_trust_changes_reach_other_live_sessions_in_the_same_process(repos
         await parent_shell.close('exit')
 
     # Session-only `$HOME` trust is shared across live sessions in the same process and seeded on reload.
-    home = Path.home().resolve()
+    home = fake_home.resolve()
     home.mkdir(parents=True, exist_ok=True)
     home_a = open_in(home, AuthorityProbe())
     home_b = open_in(home, AuthorityProbe())
@@ -1100,8 +1102,10 @@ def test_repository_git_dirs_verifies_layouts_and_fails_closed(tmp_path: Path) -
     assert repository_git_dirs(stale_scope).repository is None
 
 
-def test_display_path_abbreviates_home_and_sanitizes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    home = Path.home().resolve()
+def test_display_path_abbreviates_home_and_sanitizes(
+    tmp_path: Path, fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = fake_home.resolve()
     home.mkdir(parents=True, exist_ok=True)
     assert display_path(home) == '~'
     assert display_path(home / 'src' / 'foo') == str(Path('~', 'src', 'foo'))
@@ -1115,7 +1119,7 @@ def test_display_path_abbreviates_home_and_sanitizes(tmp_path: Path, monkeypatch
     assert display_path(home / 'src' / 'foo') == str(home / 'src' / 'foo')
 
 
-def test_prompt_detail_is_one_concise_line(repository: Path, tmp_path: Path) -> None:
+def test_prompt_detail_is_one_concise_line(repository: Path, tmp_path: Path, fake_home: Path) -> None:
     store = SettingsStore(tmp_path / 'config.db')
     trust = WorkspaceTrust.saved(store, repository)
     assert prompt_detail(trust, repository) == 'No keeps this folder untrusted; /trust changes it.'
@@ -1158,7 +1162,7 @@ def test_prompt_detail_is_one_concise_line(repository: Path, tmp_path: Path) -> 
         == 'No keeps its AGENTS.md and skills untrusted; MCP servers still need approval.'
     )
 
-    home = Path.home().resolve()
+    home = fake_home.resolve()
     home.mkdir(parents=True, exist_ok=True)
     home_trust = WorkspaceTrust.saved(store, home)
     assert prompt_detail(home_trust, home) == 'No keeps this folder untrusted; asked again next session.'
@@ -1171,8 +1175,8 @@ def test_prompt_detail_is_one_concise_line(repository: Path, tmp_path: Path) -> 
     )
 
 
-async def test_no_in_home_folder_says_session_only(tmp_path: Path, terminal: Console) -> None:
-    home = Path.home().resolve()
+async def test_no_in_home_folder_says_session_only(tmp_path: Path, fake_home: Path, terminal: Console) -> None:
+    home = fake_home.resolve()
     home.mkdir(parents=True, exist_ok=True)
     store = SettingsStore(tmp_path / 'config.db')
 

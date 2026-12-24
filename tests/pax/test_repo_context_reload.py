@@ -123,10 +123,11 @@ async def test_the_full_system_prompt_shows_an_appended_instruction_change(tmp_p
     assert sent.index('Rule one.') < sent.index('Rule two.')
 
 
-async def test_untrusted_folder_loads_global_files_as_operator_and_detects_reload(tmp_path: Path) -> None:
+async def test_untrusted_folder_loads_global_files_as_operator_and_detects_reload(
+    tmp_path: Path, fake_home: Path
+) -> None:
     """User-global files stay at `'operator'` authority in an untrusted folder, while repo files stay untrusted."""
-    home = Path.home()
-    claude = home / '.claude' / 'CLAUDE.md'
+    claude = fake_home / '.claude' / 'CLAUDE.md'
     claude.parent.mkdir(parents=True, exist_ok=True)
     claude.write_text('Never run pytest locally.\n')
 
