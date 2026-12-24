@@ -344,6 +344,26 @@ class TestSqliteIndexedHistorySource:
         assert _rows(database, 'SELECT COUNT(*) FROM conversation_search_documents') == [(20,)]
         assert _rows(database, 'SELECT COUNT(*) FROM conversation_search_messages') == [(110,)]
 
+    async def test_a_screened_request_keeps_its_stored_key(self, tmp_path: Path) -> None:
+        """`InputGuardrail`'s screening record under `__pydantic_ai__` does not change a request's index key.
+
+        A later run replays the request with the record on it, so a key that held it would index the
+        request again, and a search would find it twice.
+        """
+        database = tmp_path / 'sessions.db'
+        store = SqliteStepStore(database=database)
+        user = _user('the IBEX passphrase')
+        screened = replace(user, metadata={'__pydantic_ai__': {'input_guardrail': {'action': 'allow'}}})
+        await _seed_run(store, 'r1', [user, _reply('noted')], conversation_id='c1', minute=1)
+        await _seed_run(store, 'r2', [screened, _reply('noted'), _user('next')], conversation_id='c1', minute=2)
+
+        assert (await _search(_toolset(store, context_lines=0), 'ibex')).count('[run:') == 1
+
+        keys = 'SELECT hash, deltas FROM conversation_search_messages WHERE position = 0 ORDER BY run_id'
+        (first, second) = _rows(database, keys)
+        assert first == second
+        assert _rows(database, 'SELECT COUNT(*) FROM conversation_search_documents') == [(3,)]
+
     async def test_deleting_a_run_keeps_the_documents_other_runs_hold(self, tmp_path: Path) -> None:
         database = tmp_path / 'sessions.db'
         store = SqliteStepStore(database=database)
