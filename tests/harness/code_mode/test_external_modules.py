@@ -135,6 +135,32 @@ async def test_wrong_arguments_to_an_async_function_are_raised_at_the_call_site(
     assert (await _agent('import warehouse', code).run('go')).output == "'caught'"
 
 
+async def test_importing_a_missing_module_lists_what_the_session_provides() -> None:
+    """Both the type check of the first snippet and a later snippet's `ModuleNotFoundError` name what the session has."""
+    snippets = ['import duckdb', '1', 'import duckdb']
+    retries: list[str] = []
+
+    def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        parts = [p for m in messages for p in m.parts]
+        retries[:] = [str(p.content) for p in parts if isinstance(p, ToolReturnPart) and p.outcome == 'retried']
+        calls = [p for p in parts if isinstance(p, ToolCallPart)]
+        if len(calls) < len(snippets):
+            return ModelResponse(parts=[ToolCallPart('run_code', {'code': snippets[len(calls)]})])
+        return ModelResponse(parts=[TextPart('done')])
+
+    agent = Agent(
+        FunctionModel(model), tools=[echo], capabilities=[CodeMode(external_modules={'warehouse': WAREHOUSE})]
+    )
+    await agent.run('go')
+    note = (
+        'The sandbox can import only its built-in modules and these host modules: `warehouse`, so other imports '
+        'fail too. Use the functions this session provides instead, which need no import: `echo`.'
+    )
+    [type_error, runtime_error] = retries
+    assert 'import-not-found' in type_error and note in type_error
+    assert 'ModuleNotFoundError' in runtime_error and note in runtime_error
+
+
 async def test_an_async_call_left_queued_leaves_no_unawaited_coroutine() -> None:
     """Sequential mode queues an async call until it is awaited; one never awaited is dropped cleanly."""
     agent = Agent(
