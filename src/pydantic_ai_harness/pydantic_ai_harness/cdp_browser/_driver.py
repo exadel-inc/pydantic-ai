@@ -209,8 +209,8 @@ class PageDriver:
             model_settings=self._settings_for(self.config.model),
         )
         agent.instrument = self._instrument
-        state = StructuredContent(
-            value={'goal': self.goal, 'dialog_type': dialog_type, 'message': message, 'history': self._history[-5:]}
+        state = _page_state(
+            {'goal': self.goal, 'dialog_type': dialog_type, 'message': message, 'history': self._history[-5:]}
         )
         # With no command waiting, a fresh scope stands in: pausing it changes nothing.
         waiting = self._waiting or anyio.CancelScope()
