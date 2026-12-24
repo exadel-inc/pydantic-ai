@@ -742,9 +742,9 @@ def reasoning_history(provider_name: str, *, canonical_system: str | None = None
     ]
 
 
-async def test_openai_responses_replays_codex_encrypted_reasoning():
-    """Codex reasoning goes back as encrypted content, without the `rs_` id the Codex backend issued: the API records
-    an item under that id on the first request and rejects the next one with `item_conflict` (#15996)."""
+async def test_openai_responses_renders_codex_reasoning_as_text():
+    """Codex reasoning goes to the OpenAI API as its summary text, not as encrypted content: the API accepts reasoning
+    the Codex backend encrypted without an error, but silently ignores it, so the model would lose it."""
     model = OpenAIResponsesModel('gpt-5.5', provider=openai_provider())
     _, items = await model._map_messages(  # pyright: ignore[reportPrivateUsage]
         reasoning_history('openai-codex', canonical_system='openai'), {}, ModelRequestParameters()
@@ -753,13 +753,26 @@ async def test_openai_responses_replays_codex_encrypted_reasoning():
         [
             {'role': 'user', 'content': 'hi'},
             {
-                'summary': [{'text': 'thought', 'type': 'summary_text'}],
-                'encrypted_content': 'c2lnbmF0dXJl',
-                'type': 'reasoning',
+                'role': 'assistant',
+                'content': """\
+<think>
+thought
+</think>\
+""",
             },
             {'role': 'assistant', 'content': 'answer'},
             {'role': 'user', 'content': 'next'},
         ]
+    )
+
+
+async def test_codex_replays_its_own_encrypted_reasoning():
+    model = OpenAIResponsesModel('gpt-5.5', provider=codex_provider())
+    _, items = await model._map_messages(  # pyright: ignore[reportPrivateUsage]
+        reasoning_history('openai-codex', canonical_system='openai'), {}, ModelRequestParameters()
+    )
+    assert [(item.get('type'), item.get('encrypted_content')) for item in items] == snapshot(
+        [(None, None), ('reasoning', 'c2lnbmF0dXJl'), ('message', None), (None, None)]
     )
 
 

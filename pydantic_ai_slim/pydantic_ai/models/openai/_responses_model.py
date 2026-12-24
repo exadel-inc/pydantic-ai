@@ -3712,6 +3712,9 @@ class OpenAIResponsesModel(Model[AsyncOpenAI]):
             item.signature
             and profile.get('openai_supports_encrypted_reasoning_content', False)
             and self.accepts_stateless_artifacts(response_context.message, item)
+            # The Codex backend encrypts reasoning in a domain of its own: the OpenAI API accepts it without an error
+            # but silently ignores it, so it goes there as summary text instead. Its compaction items are used.
+            and (item.provider_name != 'openai-codex' or self.system == 'openai-codex')
         ):
             signature = item.signature
         if (
