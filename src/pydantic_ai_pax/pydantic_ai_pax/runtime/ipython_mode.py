@@ -19,8 +19,9 @@ from pydantic_ai.exceptions import UserError
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
 from pydantic_ai.tools import AgentDepsT, ToolDefinition
 from pydantic_ai.toolsets import AbstractToolset, ToolsetTool, WrapperToolset
-from pydantic_ai.workspaces import UnavailableWorkspace, Workspace
+from pydantic_ai.workspaces import Workspace
 from pydantic_ai.workspaces.workspace import workspace_layers
+from pydantic_ai_harness._workspace import is_unattached
 from pydantic_ai_harness.bubblewrap_sandbox import BubblewrapWorkspace
 from pydantic_ai_harness.code_mode import FOLD_INTO_CODE_MODE
 from pydantic_ai_harness.ipython_code_mode import IPythonCodeMode, IPythonCodeModeToolset, IPythonKernel
@@ -90,17 +91,36 @@ def _has_prior_code(messages: Sequence[ModelMessage], prior_call_ids: frozenset[
     return bool(prior_call_ids) and not prior_call_ids.isdisjoint(_run_code_call_ids(messages))
 
 
-def _is_local_or_unconfigured(workspace: Workspace) -> bool:
-    """Whether `workspace` is on this machine (or unconfigured), rather than a remote or VM sandbox."""
-    if isinstance(workspace.backend, UnavailableWorkspace):
-        return True
-    ref = workspace.ref
-    return ref is not None and ref.provider in ('local', 'windows')
+def _check_workspace(workspace: Workspace) -> None:
+    """Refuse a workspace the IPython kernel would escape, in the order a user can fix them.
 
-
-def _is_bubblewrapped(workspace: Workspace) -> bool:
-    """Whether `workspace` has a `BubblewrapWorkspace` wrapper layer."""
-    return any(issubclass(layer, BubblewrapWorkspace) for layer in workspace_layers(workspace))
+    Harness `IPythonCodeMode` has no workspace check of its own: its kernel always runs on this machine, and
+    the harness leaves it to the caller to use it only for local agents. Pax binds the kernel to the
+    session's workspace, so it refuses any workspace whose rules a host kernel would bypass: a bubblewrapped
+    one, one that is not this machine (a remote or VM sandbox, or an `UnavailableWorkspace` passed on
+    purpose), and a read-only one. Only core's placeholder for a run with no workspace is allowed, as there
+    is nothing to escape; the kernel then runs in Pax's own directory.
+    """
+    if any(issubclass(layer, BubblewrapWorkspace) for layer in workspace_layers(workspace)):
+        raise UserError(
+            'IPython code mode (`run.code_mode_backend = "ipython"`) runs full CPython on the host '
+            'outside bubblewrap and cannot be used with a bubblewrapped workspace. Turn off bubblewrap '
+            'with `/workspace bubblewrap off`, or switch back with `/set run.code_mode_backend monty`.'
+        )
+    if is_unattached(workspace):
+        return
+    if workspace.ref is None or workspace.ref.provider not in ('local', 'windows'):
+        raise UserError(
+            'IPython code mode (`run.code_mode_backend = "ipython"`) runs full CPython on this machine and '
+            'requires a local workspace. Switch back with `/set run.code_mode_backend monty` or turn off '
+            'code mode with `/set run.code_mode false`.'
+        )
+    if workspace.read_only:
+        raise UserError(
+            'IPython code mode (`run.code_mode_backend = "ipython"`) cannot be used with a read-only '
+            'workspace. Switch back with `/set run.code_mode_backend monty` or turn off code mode with '
+            '`/set run.code_mode false`.'
+        )
 
 
 def _inspect_capabilities(
@@ -233,26 +253,9 @@ class _SessionIPythonToolset(WrapperToolset[AgentDepsT]):
         assert isinstance(toolset, IPythonCodeModeToolset)
         if self.refusal is not None:
             raise UserError(self.refusal)
-        if _is_bubblewrapped(ctx.workspace):
-            raise UserError(
-                'IPython code mode (`run.code_mode_backend = "ipython"`) runs full CPython on the host '
-                'outside bubblewrap and cannot be used with a bubblewrapped workspace. Turn off bubblewrap '
-                'with `/workspace bubblewrap off`, or switch back with `/set run.code_mode_backend monty`.'
-            )
-        if not _is_local_or_unconfigured(ctx.workspace):
-            raise UserError(
-                'IPython code mode (`run.code_mode_backend = "ipython"`) runs full CPython on this machine and '
-                'requires a local workspace. Switch back with `/set run.code_mode_backend monty` or turn off '
-                'code mode with `/set run.code_mode false`.'
-            )
+        _check_workspace(ctx.workspace)
         _require_full_permissions(ctx, permissions=self.permissions, permission_mode=self.permission_mode)
-        if ctx.workspace.read_only:
-            raise UserError(
-                'IPython code mode (`run.code_mode_backend = "ipython"`) cannot be used with a read-only '
-                'workspace. Switch back with `/set run.code_mode_backend monty` or turn off code mode with '
-                '`/set run.code_mode false`.'
-            )
-        cwd = None if isinstance(ctx.workspace.backend, UnavailableWorkspace) else await ctx.workspace.working_dir()
+        cwd = None if is_unattached(ctx.workspace) else await ctx.workspace.working_dir()
         shared = (
             await self.session_kernel.kernel_for(ctx, cwd=cwd) if self.session_kernel is not None else toolset.kernel
         )

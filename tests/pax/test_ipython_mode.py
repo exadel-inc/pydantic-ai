@@ -28,7 +28,13 @@ from pydantic_ai.messages import (
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.usage import RunUsage
-from pydantic_ai.workspaces import LocalWorkspaceBackend, Workspace, WorkspaceBackend, WorkspaceRef
+from pydantic_ai.workspaces import (
+    LocalWorkspaceBackend,
+    UnavailableWorkspace,
+    Workspace,
+    WorkspaceBackend,
+    WorkspaceRef,
+)
 from pydantic_ai_harness.bubblewrap_sandbox import BubblewrapWorkspace
 from pydantic_ai_harness.coder import Coder
 from pydantic_ai_harness.guardrails import ToolGuardrail
@@ -708,6 +714,13 @@ class TestIPythonCodeModeBehavior:
         await agent.run('no-code')
         assert 'within this run' in script.instructions[0]
         assert script.tool_names == [['run_code']]
+
+    async def test_explicit_unavailable_workspace_refuses_ipython_backend(self) -> None:
+        # Only core's no-workspace placeholder runs the kernel in Pax's directory; a caller's
+        # `UnavailableWorkspace` means no machine access, which a host kernel would bypass.
+        agent = Agent(TestModel(), deps_type=type(None), capabilities=ipython_capabilities([Permissions[None]('full')]))
+        with pytest.raises(UserError, match='requires a local workspace'):
+            await agent.run('go', workspace=UnavailableWorkspace('no machine access'))
 
     async def test_hidden_dynamic_and_guarded_capabilities_refuse_ipython_backend(self, tmp_path: Path) -> None:
         def dynamic_permissions(ctx: RunContext[None]) -> Permissions[None]:
