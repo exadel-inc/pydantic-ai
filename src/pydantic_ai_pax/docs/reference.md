@@ -3247,6 +3247,9 @@ restart or `/plugins reload`.
   stays as it was; one that hooks the run binds as itself, and its instructions rewrite the prompt. A capability
   that hooks the run, builds itself per run, lowers its authority, has an `id`, loads on demand or requires another
   capability keeps its tools for the next prompt too, bound as its own.
+- If a tool the model would call from its next step is named like one the turn already has (such as `read_file`),
+  the plugin is unloaded instead and the model is told which names clash, so neither the turn nor the next prompt
+  ends on the conflict. The model can rename the tool and load it again.
 - Plugin code runs as you, so the call asks for approval unless `/permissions` is `full` and plan mode is off. A
   headless run, which nobody can ask, denies a call that needs approval; under `full` with plan mode off it loads
   without asking.

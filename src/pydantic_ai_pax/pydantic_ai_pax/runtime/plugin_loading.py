@@ -8,6 +8,8 @@ failure leaves the session as it was and other live sessions are untouched. Then
   toolsets of the plugins this run loaded, except a capability that hooks the run (not `is_plain`), lowers its
   authority, has an `id`, loads on demand or `requires` another, whose tools wait for the next prompt, bound as its own.
   Core binds capabilities once per run, so the plugin's instructions and hooks wait for the next prompt.
+  A plugin whose served tools are named like ones the run has is unloaded instead, and the model told: serving or
+  binding them would end the run on the conflicting-tool `UserError`.
 - From the next prompt the plugin is bound like any other. A plain capability's instructions are wrapped in
   `AppendedInstructions`, so they reach the model as a change appended to the conversation and the instructions
   earlier requests were sent with stay the cached prefix; one that hooks the run binds as itself.
@@ -195,9 +197,21 @@ class _Served(AbstractToolset[DepsT]):
     async def for_run(self, ctx: RunContext[DepsT]) -> AbstractToolset[DepsT]:
         return self
 
-    async def enter(self, toolset: AbstractToolset[DepsT], ctx: RunContext[DepsT]) -> None:
+    async def enter(
+        self, toolset: AbstractToolset[DepsT], ctx: RunContext[DepsT], *, taken: frozenset[str]
+    ) -> frozenset[str]:
+        """Enter `toolset` and return its tools' names: it's served unless one is in `taken`, then exited again."""
         owned = await _Owned[DepsT].enter(toolset, ctx)
-        self._active.append((toolset, owned))
+        try:
+            names = frozenset(await owned.step.get_tools(ctx))
+        except BaseException:
+            await owned.close()
+            raise
+        if names & taken:
+            await owned.close()
+        else:
+            self._active.append((toolset, owned))
+        return names
 
     async def for_run_step(self, ctx: RunContext[DepsT]) -> AbstractToolset[DepsT]:
         serving = self.serving()
@@ -273,6 +287,10 @@ class LoadAuthoredPlugin(AbstractCapability[DepsT]):
     # Per run, the `load_plugin` calls held for the host-code question, by call id, with the file each was held for.
     _held: dict[str, dict[str, Path]] = field(default_factory=dict[str, dict[str, Path]], init=False, repr=False)
     _served: dict[str, _Served[DepsT]] = field(default_factory=dict[str, _Served[DepsT]], init=False, repr=False)
+    # Per run, the names of the tools served for each plugin it loaded.
+    _served_names: dict[str, dict[str, frozenset[str]]] = field(
+        default_factory=dict[str, dict[str, frozenset[str]]], init=False, repr=False
+    )
 
     def __post_init__(self) -> None:
         # An id addresses the append-mode block below, which anchors the instruction window from the first request:
@@ -349,7 +367,7 @@ class LoadAuthoredPlugin(AbstractCapability[DepsT]):
             return await handler()
         finally:
             # The next run binds what this one loaded as a plugin capability.
-            for runs in (self._loaded_in_run, self._bound_at_start, self._held):
+            for runs in (self._loaded_in_run, self._bound_at_start, self._held, self._served_names):
                 runs.pop(run, None)
             # Exits what a load started even if the run ended before its next step served it.
             if (served := self._served.pop(run, None)) is not None:
@@ -398,13 +416,26 @@ class LoadAuthoredPlugin(AbstractCapability[DepsT]):
             return f'Loaded {name}. Its tools, instructions and hooks apply from the next prompt.'
         # One per run, so the factory result stays the same and each served toolset is prepared only once.
         served = self._served.setdefault(run, _Served[DepsT](partial(self._serving, run)))
+        taken = self._taken(ctx, run)
         try:
-            await served.enter(loaded[name][1], ctx)
+            names = await served.enter(loaded[name][1], ctx, taken=taken)
         except Exception as exc:  # noqa: BLE001 -- a plugin's toolset can raise anything as it starts.
             # Not served: the run goes on, and the model can fix the file.
             del loaded[name]
             # Only the type: the message can quote a secret from the plugin's settings.
             return f'Loaded {name}, but its tools failed to start ({type(exc).__name__}).\nFix the file and call {LOAD_TOOL} again.'
+        if clash := sorted(names & taken):
+            # Served, or bound on the next prompt, a tool named like one the run has fails the whole run.
+            del loaded[name]
+            async with self.plugins.process.changing:
+                if self.plugins.loaded(name) is plugin:
+                    await self.plugins.unload(name)
+            return (
+                f'{name} has tools named like ones you already have ({", ".join(clash)}), which would end this run '
+                f'from your next step and the next prompt too, so it was unloaded.\n'
+                f'Rename them in the file and call {LOAD_TOOL} again.'
+            )
+        self._served_names.setdefault(run, {})[name] = names
         return f'Loaded {name}. Its tools are callable from your next step; its instructions and hooks from the next prompt.'
 
     async def _found(self, name: str) -> str | Path:
@@ -431,6 +462,17 @@ class LoadAuthoredPlugin(AbstractCapability[DepsT]):
         if plugin_handles(loaded, TurnStart) or not all(is_plain(capability) for capability in loaded.capabilities):
             return f'{name} may enforce a policy, so only the user reloads it, with /plugins reload {name}.'
         return None
+
+    def _taken(self, ctx: RunContext[DepsT], run: str) -> frozenset[str]:
+        """The tools the run has from its next step, besides those it served for plugins it reloaded or unloaded since."""
+        current = (None if ctx.tool_manager is None else ctx.tool_manager.tools) or {}
+        served = self._served_names.get(run, {})
+        loaded = self._loaded_in_run.get(run, {})
+        withdrawn = frozenset[str]().union(*served.values())
+        staying = frozenset[str]().union(
+            *(names for plugin, names in served.items() if plugin in loaded and loaded[plugin][1].loaded())
+        )
+        return frozenset(current.keys() - withdrawn) | staying
 
     def _still_loaded(self, name: str, loaded: LoadedPlugin[DepsT] | None) -> bool:
         return self.plugins.loaded(name) is loaded

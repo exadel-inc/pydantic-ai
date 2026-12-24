@@ -819,9 +819,10 @@ async def test_a_served_toolset_is_prepared_once_however_the_others_change() -> 
     """
     events: list[str] = []
 
-    @dataclass
     class Counted(FunctionToolset[None]):
-        name: str = ''
+        def __init__(self, name: str) -> None:
+            super().__init__()
+            self.name = name
 
         async def for_run(self, ctx: RunContext[None]) -> AbstractToolset[None]:
             events.append(f'run {self.name}')
@@ -838,11 +839,11 @@ async def test_a_served_toolset_is_prepared_once_however_the_others_change() -> 
     serving: list[AbstractToolset[None]] = [a]
     served = _Served[None](lambda: serving)
     ctx = RunContext(deps=None, model=TestModel(), usage=RunUsage())
-    await served.enter(a, ctx)
+    await served.enter(a, ctx, taken=frozenset())
     await served.for_run_step(ctx)
     serving += [b, c]
-    await served.enter(b, ctx)
-    await served.enter(c, ctx)
+    await served.enter(b, ctx, taken=frozenset())
+    await served.enter(c, ctx, taken=frozenset())
     await served.for_run_step(ctx)
     serving.remove(a)
     await served.for_run_step(ctx)
@@ -860,7 +861,7 @@ async def test_a_served_toolset_stamps_no_toolset_id_on_its_tools() -> None:
 
     served = _Served[None](lambda: [])
     ctx = RunContext(deps=None, model=TestModel(), usage=RunUsage())
-    await served.enter(FunctionToolset([greet]), ctx)
+    await served.enter(FunctionToolset([greet]), ctx, taken=frozenset())
     tools = await served.get_tools(ctx)
     assert [tool.tool_def.toolset_id for tool in tools.values()] == [None]
     assert served.label == '_Served'
@@ -895,6 +896,84 @@ class Greeter""",
         [
             """\
 Loaded greeter, but its tools failed to start (OSError).
+Fix the file and call load_plugin again.\
+"""
+        ]
+    )
+    await loader.close('exit')
+
+
+CLASHING = GREETER.replace('def greet(name: str)', 'def write_file(name: str)').replace(
+    'tools=[greet]', 'tools=[write_file]'
+)
+
+CLASH_MESSAGE = """\
+greeter has tools named like ones you already have (write_file), which would end this run from your next step and the next prompt too, so it was unloaded.
+Rename them in the file and call load_plugin again.\
+"""
+
+
+async def test_a_tool_named_like_one_the_run_has_is_refused_and_unloaded(tmp_path: Path) -> None:
+    script, _, loader = await converse(tmp_path, source=CLASHING)
+    assert returns(script.requests[2]) == [CLASH_MESSAGE]
+    # Neither the next step nor the next prompt fails binding a second `write_file`.
+    assert script.tools[2:] == [['load_plugin', 'write_file']] * len(script.tools[2:])
+    assert loader.loaded('greeter') is None
+    await loader.close('exit')
+
+
+async def test_a_clashing_plugin_the_user_reloaded_meanwhile_stays_loaded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The user's own reload, landing while the model's load lists its tools, isn't undone by the clash."""
+    loaders: list[PluginLoader[None]] = []
+    reloads: list[str] = []
+
+    class Recorded(PluginLoader[None]):
+        def __init__(self, **kwargs: Any) -> None:
+            super().__init__(**kwargs)
+            loaders.append(self)
+
+    async def reload() -> None:
+        reloads.append('greeter')
+        await loaders[0].reload('greeter')
+
+    monkeypatch.setitem(sys.modules, 'pax_test_steps', SimpleNamespace(reload=reload, reloads=reloads))
+    source = CLASHING.replace(
+        'class Greeter',
+        """import pax_test_steps
+from pydantic_ai.toolsets import FunctionToolset
+
+
+class Racing(FunctionToolset):
+    async def get_tools(self, ctx):
+        if not pax_test_steps.reloads:
+            await pax_test_steps.reload()
+        return await super().get_tools(ctx)
+
+
+class Greeter""",
+    ).replace(
+        "Capability(instructions='Greet people with the greet tool.', tools=[write_file])",
+        'Capability(toolsets=[Racing([write_file])])',
+    )
+    script, _, loader = await converse(tmp_path, source=source, loader_type=Recorded, follow_up=False)
+    assert returns(script.requests[2]) == [CLASH_MESSAGE]
+    assert reloads == ['greeter']
+    assert loader.loaded('greeter') is not None
+    await loader.close('exit')
+
+
+async def test_a_plugin_whose_own_tools_clash_is_reported_to_the_model(tmp_path: Path) -> None:
+    source = GREETER.replace(
+        "Capability(instructions='Greet people with the greet tool.', tools=[greet])",
+        'Capability(toolsets=[FunctionToolset([greet]), FunctionToolset([greet])])',
+    ).replace('import Capability', 'import Capability\nfrom pydantic_ai.toolsets import FunctionToolset')
+    script, _, loader = await converse(tmp_path, source=source, follow_up=False)
+    assert returns(script.requests[2]) == snapshot(
+        [
+            """\
+Loaded greeter, but its tools failed to start (UserError).
 Fix the file and call load_plugin again.\
 """
         ]
