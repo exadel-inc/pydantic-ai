@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from io import StringIO
 from itertools import takewhile
 from pathlib import Path
+from typing import TypeVar
 
 import anyio
 import pytest
@@ -17,6 +18,7 @@ from pydantic_ai.messages import BinaryContent, ModelMessage, ModelRequest, User
 from pydantic_ai.models import Model
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.settings import ModelSettings
+from pydantic_ai.tools import DeferredToolRequests
 from pydantic_ai_pax.config.project_settings import ProjectSettings
 from pydantic_ai_pax.config.settings_store import SettingsStore
 from pydantic_ai_pax.plugins import TurnStart
@@ -28,10 +30,12 @@ from tests._timeouts import READINESS_WAIT_TIMEOUT
 from tests.conftest import no_leaked_tasks
 from tests.pax.test_live_prompt import editor
 
+OutputT = TypeVar('OutputT')
+
 
 def _headless_shell(
-    agent: Agent[None, str], tmp_path: Path, transcript: StringIO, *, width: int | None = None
-) -> SessionRuntime[None, str]:
+    agent: Agent[None, OutputT], tmp_path: Path, transcript: StringIO, *, width: int | None = None
+) -> SessionRuntime[None, OutputT]:
     return create_shell(
         agent,
         deps=None,
@@ -1197,3 +1201,33 @@ async def test_closing_with_nothing_queued_says_nothing(tmp_path: Path) -> None:
     await shell.session.prompt('start')
     await shell.close('exit')
     assert 'dropped' not in transcript.getvalue()
+
+
+async def test_closing_names_steering_recorded_at_a_deferred_tool_pause(tmp_path: Path) -> None:
+    """Steering recorded in history as part of a deferred-tool pause was never read by the model, so closing names it."""
+    agent = Agent(TestModel(), output_type=[str, DeferredToolRequests])
+    started, release = anyio.Event(), anyio.Event()
+
+    @agent.tool_plain
+    async def wait_for_input() -> str:
+        started.set()
+        await release.wait()
+        return 'done'
+
+    @agent.tool_plain(requires_approval=True)
+    async def deploy() -> str:
+        raise AssertionError('never approved')  # pragma: no cover
+
+    transcript = StringIO()
+    shell = _headless_shell(agent, tmp_path, transcript, width=200)
+    async with anyio.create_task_group() as tasks:
+        tasks.start_soon(shell.session.prompt, 'start')
+        await started.wait()
+        assert shell.steer('also the parser')
+        release.set()
+    last = shell.session.messages[-1]
+    assert isinstance(last, ModelRequest)
+    assert [part.content for part in last.parts if isinstance(part, UserPromptPart)] == ['also the parser']
+    await shell.close('exit')
+    dropped = transcript.getvalue().partition('Input that never ran is dropped:\n')[2]
+    assert dropped.count('also the parser (steering)') == 1
