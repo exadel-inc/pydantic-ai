@@ -877,8 +877,14 @@ def publish_verdicts(
         token = secrets.token_hex(16)
         print(f'::stop-commands::{token}\n{report}\n::{token}::')
         if summary_path := env.get('GITHUB_STEP_SUMMARY'):
+            lines = [_markdown_literal(line) for line in [*verdict.summary, *verdict.failures]]
             with open(summary_path, 'a', encoding='utf-8') as summary:
-                summary.write(report + '\n')
+                summary.write('\n\n'.join([f'## {REVIEW_CONTEXTS[gate]}: {state}', *lines]) + '\n')
+
+
+def _markdown_literal(text: str) -> str:
+    """Escape `text`, which may hold pull-request paths, so Markdown renders it as one line of literal text."""
+    return re.sub(r'([!-/:-@\[-`{-~])', r'\\\1', text.replace('\r', '\\r').replace('\n', '\\n'))
 
 
 class _Permission(BaseModel):
