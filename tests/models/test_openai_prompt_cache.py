@@ -76,7 +76,12 @@ with try_import() as imports_successful:
     from openai.types.responses.response_compaction_item import ResponseCompactionItem
     from openai.types.responses.response_output_message import Content, ResponseOutputMessage
     from openai.types.responses.response_output_text import ResponseOutputText
-    from openai.types.responses.response_usage import InputTokensDetails, OutputTokensDetails, ResponseUsage
+    from openai.types.responses.response_usage import (
+        InputTokensDetails,
+        InputTokensDetailsCacheWriteTokensDetails,
+        OutputTokensDetails,
+        ResponseUsage,
+    )
 
     from pydantic_ai.models.openai import (
         OpenAIChatModel,
@@ -2562,7 +2567,11 @@ async def test_openai_responses_stream_maps_cache_write_usage(allow_model_reques
     )
     response_usage = ResponseUsage(
         input_tokens=2006,
-        input_tokens_details=InputTokensDetails(cached_tokens=1920, cache_write_tokens=64),
+        input_tokens_details=InputTokensDetails(
+            cached_tokens=1920,
+            cache_write_tokens=64,
+            cache_write_tokens_details=InputTokensDetailsCacheWriteTokensDetails(ttl_12h_tokens=40, ttl_30m_tokens=24),
+        ),
         output_tokens=300,
         output_tokens_details=OutputTokensDetails(reasoning_tokens=10),
         total_tokens=2306,
@@ -2606,6 +2615,7 @@ async def test_openai_responses_stream_maps_cache_write_usage(allow_model_reques
         requests=1,
         input_tokens=2006,
         cache_write_tokens=64,
+        cache_write_12h_tokens=40,
         cache_read_tokens=1920,
         output_tokens=300,
         output_reasoning_tokens=10,
@@ -2778,6 +2788,9 @@ async def test_openai_responses_unified_cache_12h_e2e(
         assert body['prompt_cache_options'] == {'mode': 'implicit', 'ttl': '12h'}
         assert body['input'][0]['content'][0]['prompt_cache_breakpoint'] == {'mode': 'explicit'}
     _assert_cache_usage(first.usage, second.usage)
+    # Every write in these recordings went to the 12-hour cache, which OpenAI reports in `ttl_12h_tokens`.
+    assert (first.usage.cache_write_tokens, first.usage.cache_write_12h_tokens) == (4021, 4021)
+    assert second.usage.cache_write_12h_tokens == 0
 
 
 @pytest.mark.vcr

@@ -517,6 +517,7 @@ def settle_nested_usage(ctx: RunContext[Any], nested: NestedUsage) -> RequestUsa
         input_tokens=spent.input_tokens,
         cache_write_tokens=spent.cache_write_tokens,
         cache_write_1h_tokens=spent.cache_write_1h_tokens,
+        cache_write_12h_tokens=spent.cache_write_12h_tokens,
         cache_read_tokens=spent.cache_read_tokens,
         output_tokens=spent.output_tokens,
         unmeasured_requests=spent.unmeasured_requests,

@@ -370,6 +370,7 @@ class TestPeers:
       "input_tokens": 50,
       "cache_write_tokens": 0,
       "cache_write_1h_tokens": 0,
+      "cache_write_12h_tokens": 0,
       "cache_read_tokens": 0,
       "output_tokens": 1,
       "output_reasoning_tokens": 0,
