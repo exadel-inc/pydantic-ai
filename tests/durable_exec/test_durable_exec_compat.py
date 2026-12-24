@@ -1931,6 +1931,29 @@ def test_agent_run_result_from_before_state_fields():
     assert pickle.loads(pickle.dumps(legacy)).conversation.messages == result.all_messages()
 
 
+def test_pickled_result_leaves_out_the_run_tool_definitions():
+    """DBOS pickles a run result: tool definitions a finished result never reads can hold unpicklable metadata."""
+    agent = Agent(TestModel(custom_output_text='done', call_tools=[]))
+
+    @agent.tool_plain(metadata={'filter': lambda: True})
+    def tool() -> str:
+        return 'unused'  # pragma: no cover
+
+    result = agent.run_sync('go')
+    result._state.mcp_tool_defs_cache['server'] = {}  # pyright: ignore[reportPrivateUsage]
+
+    unpickled: AgentRunResult[str] = pickle.loads(pickle.dumps(result))
+
+    assert unpickled.output == 'done'
+    assert unpickled.all_messages() == result.all_messages()
+    assert unpickled.usage == result.usage
+    assert unpickled._state.last_model_request_parameters is None  # pyright: ignore[reportPrivateUsage]
+    assert unpickled._state.mcp_tool_defs_cache == {}  # pyright: ignore[reportPrivateUsage]
+    # The live result is untouched.
+    assert result._state.last_model_request_parameters is not None  # pyright: ignore[reportPrivateUsage]
+    assert result._state.mcp_tool_defs_cache == {'server': {}}  # pyright: ignore[reportPrivateUsage]
+
+
 def test_deferred_tools_from_before_kinds_and_answered_by():
     external = ToolCallPart('external', tool_call_id='external')
     approval = ToolCallPart('approval', tool_call_id='approval')

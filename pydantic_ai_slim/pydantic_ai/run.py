@@ -1181,11 +1181,13 @@ class AgentRunResult(Generic[OutputDataT]):
         # means nothing in another process; its ref stays in the messages' `workspace_ref`.
         state = self.__dict__.copy()
         state.pop('_workspace', None)
+        # The last request's tool definitions and the MCP tool cache are never read by a finished result and are left
+        # out of its serialized form; their tool metadata need not pickle (e.g. a lambda).
+        replaced: dict[str, Any] = {'last_model_request_parameters': None, 'mcp_tool_defs_cache': {}}
         if compactions := self._state.compactions:
             # A compaction record's replaced history is held in memory only, as when the result is serialized.
-            state['_state'] = dataclasses.replace(
-                self._state, compactions=[dataclasses.replace(record, replaced=None) for record in compactions]
-            )
+            replaced['compactions'] = [dataclasses.replace(record, replaced=None) for record in compactions]
+        state['_state'] = dataclasses.replace(self._state, **replaced)
         return state
 
     @classmethod
