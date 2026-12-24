@@ -10,7 +10,9 @@ outcomes:
 
 - `allow`: let the value through unchanged.
 - `block`: refuse. `InputGuardrail` short-circuits the model call with a refusal
-  message via [`SkipModelRequest`][pydantic_ai.exceptions.SkipModelRequest];
+  message via [`SkipModelRequest`][pydantic_ai.exceptions.SkipModelRequest],
+  or raises [`InputBlocked`][pydantic_ai_harness.guardrails.InputBlocked] when the
+  agent's output type rejects that message;
   `OutputGuardrail` raises [`OutputBlocked`][pydantic_ai_harness.guardrails.OutputBlocked].
 - `replace`: substitute a sanitized value (redaction) and continue.
 - `retry`: send the output back to the model to try again (not valid for input).
@@ -35,23 +37,25 @@ from dataclasses import KW_ONLY, dataclass, field, replace
 from typing import TYPE_CHECKING, Any, assert_never
 
 import anyio
+from pydantic import ValidationError
 
 from pydantic_ai.capabilities import (
     AbstractCapability,
     CapabilityOrdering,
     Instrumentation,
     WrapModelRequestHandler,
+    WrapOutputProcessHandler,
     WrapperCapability,
     durable_operation,
 )
-from pydantic_ai.exceptions import ModelRetry, SkipModelRequest, UserError
+from pydantic_ai.exceptions import ModelRetry, SkipModelRequest, ToolRetryError, UserError
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, UserContent, UserPromptPart
 from pydantic_ai.tools import AgentDepsT, RunContext
 from pydantic_ai_harness._background_completion import get_background_completion
 from pydantic_ai_harness._peer_message import is_peer_message
 from pydantic_ai_harness._task_report import is_task_report
 from pydantic_ai_harness._warn import positional_args_deprecated
-from pydantic_ai_harness.guardrails._exceptions import OutputBlocked
+from pydantic_ai_harness.guardrails._exceptions import InputBlocked, OutputBlocked
 from pydantic_ai_harness.guardrails._shared import (
     GuardOutcome,
     GuardrailResult,
@@ -65,6 +69,7 @@ from pydantic_ai_harness.guardrails._shared import (
 )
 
 if TYPE_CHECKING:
+    from pydantic_ai.capabilities.abstract import RawOutput
     from pydantic_ai.models import ModelRequestContext
     from pydantic_ai.output import OutputContext
 
@@ -295,6 +300,12 @@ class InputGuardrail(AbstractCapability[AgentDepsT]):
     `replace` (redaction) is incompatible with `parallel=True`, since the
     model call has already started with the original prompt.
 
+    A `block` ends the run with the refusal message as its output. When the
+    agent's output type rejects that message (a structured `output_type`, or an
+    output validator that raises), the run raises
+    [`InputBlocked`][pydantic_ai_harness.guardrails.InputBlocked] with the message
+    instead of retrying, since a retry would send the blocked prompt to the model.
+
     Scope: the guard runs once per run, on the first model request (twice
     when it redacts a changed copy of the prompt an outer capability sent the
     model, see above), and evaluates the most recent user prompt in the run's
@@ -323,6 +334,7 @@ class InputGuardrail(AbstractCapability[AgentDepsT]):
     """Run the guard concurrently with the model request and cancel the model call on failure."""
 
     _parallel_verdict: asyncio.Task[None] | None = field(default=None, init=False, repr=False)
+    _refusal: str | None = field(default=None, init=False, repr=False)
 
     @classmethod
     def get_serialization_name(cls) -> str | None:
@@ -334,8 +346,8 @@ class InputGuardrail(AbstractCapability[AgentDepsT]):
         return CapabilityOrdering(position='innermost')
 
     async def for_run(self, ctx: RunContext[AgentDepsT]) -> InputGuardrail[AgentDepsT]:
-        """Return a fresh instance for a parallel guard so concurrent runs don't share a pending verdict."""
-        return replace(self) if self.parallel else self
+        """Return a fresh instance so concurrent runs don't share a pending verdict or a refusal."""
+        return replace(self)
 
     async def _run_guard(
         self,
@@ -409,6 +421,7 @@ class InputGuardrail(AbstractCapability[AgentDepsT]):
             case 'block':
                 message = verdict.message or _DEFAULT_INPUT_BLOCK_MESSAGE
                 trace_block(ctx, direction='input', message=message)
+                self._refusal = message
                 raise SkipModelRequest(ModelResponse(parts=[TextPart(content=message)]))
             case _:  # pragma: no cover - assert_never exhaustiveness guard
                 assert_never(verdict.action)
@@ -435,6 +448,41 @@ class InputGuardrail(AbstractCapability[AgentDepsT]):
         if verdict.action == 'allow':
             return None
         return _require_prompt_text(verdict.replacement, position)
+
+    async def on_output_validate_error(
+        self,
+        ctx: RunContext[AgentDepsT],
+        *,
+        output_context: OutputContext,
+        output: RawOutput,
+        error: ValidationError | ModelRetry,
+    ) -> Any:
+        """End the run with `InputBlocked` when the output type rejects a block's refusal.
+
+        Letting the error through would retry, sending the blocked prompt to the model.
+        """
+        self._raise_if_refused(ctx, error)
+        raise error
+
+    async def wrap_output_process(
+        self,
+        ctx: RunContext[AgentDepsT],
+        *,
+        output_context: OutputContext,
+        output: Any,
+        handler: WrapOutputProcessHandler,
+    ) -> Any:
+        """End the run with `InputBlocked` when an output validator or function rejects a block's refusal."""
+        try:
+            return await handler(output)
+        except (ValidationError, ModelRetry, ToolRetryError) as error:
+            self._raise_if_refused(ctx, error)
+            raise
+
+    def _raise_if_refused(self, ctx: RunContext[AgentDepsT], error: Exception) -> None:
+        """Raise `InputBlocked` for a rejection of the final output when this run's guard blocked."""
+        if self._refusal is not None and not ctx.partial_output:
+            raise InputBlocked(self._refusal) from error
 
     async def wrap_model_request(
         self,

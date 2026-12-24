@@ -44,7 +44,7 @@ flowchart TB
 | **retry** | not valid for input | send the output back to the model to try again |
 | **approve** | not valid for input | not valid for output |
 
-`ToolGuardrail` uses the same outcomes on both sides of a tool call; see [Tool calls](#tool-calls). A guard that raises an exception instead propagates it as a hard failure. Input `block` refuses gracefully because it spends no tokens. Output `block` raises because the model already produced something you do not want exposed, so the caller must decide what to do next.
+`ToolGuardrail` uses the same outcomes on both sides of a tool call; see [Tool calls](#tool-calls). A guard that raises an exception instead propagates it as a hard failure. Input `block` refuses gracefully because it spends no tokens. When the agent's `output_type` rejects the refusal message, as a structured output type does, the run raises `InputBlocked` with the message instead, so no retry sends the blocked prompt to the model. Output `block` raises because the model already produced something you do not want exposed, so the caller must decide what to do next.
 
 ## Usage
 

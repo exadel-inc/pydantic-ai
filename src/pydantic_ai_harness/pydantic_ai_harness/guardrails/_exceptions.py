@@ -13,6 +13,9 @@ class InputBlocked(GuardrailError):
     Prefer returning `False` from the guard callable to trigger a graceful
     refusal via [`SkipModelRequest`][pydantic_ai.exceptions.SkipModelRequest].
     Raise this explicitly when the caller should have to handle the failure.
+
+    [`InputGuardrail`][pydantic_ai_harness.InputGuardrail] also raises it for a block
+    when the agent's output type rejects the refusal message.
     """
 
 
