@@ -13,6 +13,7 @@ from contextvars import ContextVar
 from copy import copy as shallow_copy
 from dataclasses import dataclass, field, replace
 from functools import partial
+from itertools import takewhile
 from pathlib import Path
 from typing import Generic, Literal, TypeVar, cast
 from uuid import uuid4
@@ -54,6 +55,7 @@ from pydantic_ai.messages import (
     TextPart,
     UserContent,
     UserPromptPart,
+    _is_deferred_pause_record,  # pyright: ignore[reportPrivateUsage]
 )
 from pydantic_ai.models import Model, ModelRequestContext, ModelResolutionContext, infer_model
 from pydantic_ai.models.wrapper import WrapperModel
@@ -2551,9 +2553,14 @@ class Session(Generic[DepsT, OutputT]):
     def _unread_steering(self) -> list[str]:
         pending = self._last_context.pending_messages if self._last_context is not None else None
         queued = [message for entry in pending or () for message in entry.messages]
+        # A run pausing for deferred tools records queued steering in history as part of the pause, unread by the model.
+        at_pause = takewhile(
+            lambda message: isinstance(message, ModelRequest) and _is_deferred_pause_record(message),
+            reversed(self._messages),
+        )
         return [
             _steering_text(part)
-            for request in (*self._pending_steering, *queued)
+            for request in (*reversed(list(at_pause)), *self._pending_steering, *queued)
             if isinstance(request, ModelRequest) and (request.metadata or {}).get(STEERING)
             for part in request.parts
             if isinstance(part, UserPromptPart)
