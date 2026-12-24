@@ -1291,3 +1291,36 @@ async def test_sessions_of_a_session_without_a_repl_fork_and_delete(
         assert await sessions.resume('saved') == ''
     finally:
         sessions.close()
+
+
+@pytest.mark.parametrize('action', ['fork', 'commit'])
+async def test_a_cancel_landing_after_a_fork_or_commit_save_still_records_its_revision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: Literal['fork', 'commit']
+) -> None:
+    """Esc or Ctrl+C landing once the store commits must not leave the session on the revision before it."""
+    conversations = SqliteSessionStore(database=tmp_path / 'sessions.db')
+    session = Session(Agent(TestModel()), deps=None, conversations=conversations, workspace=tmp_path)
+    await session.prompt('hello')
+    save = conversations.save
+    committed: list[ConversationSummary] = []
+
+    with anyio.CancelScope() as scope:
+
+        async def save_then_cancel(*, summary: ConversationSummary, messages: Sequence[ModelMessage]) -> Any:
+            saved = await save(summary=summary, messages=messages)
+            committed.append(saved)
+            scope.cancel()
+            await anyio.lowlevel.checkpoint()
+            return saved
+
+        monkeypatch.setattr(conversations, 'save', save_then_cancel)
+        if action == 'fork':
+            await session.fork()
+        else:
+            await session.commit_messages(session.messages[:1])
+    monkeypatch.undo()
+
+    stored = await conversations.get(conversation_id=session.summary.id)
+    assert session.summary == stored.summary == committed[-1]
+    assert session.messages == stored.messages
+    await session.commit_messages([])
