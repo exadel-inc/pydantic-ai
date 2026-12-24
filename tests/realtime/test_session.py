@@ -180,6 +180,25 @@ def test_resolve_advertised_tools_rejects_a_tool_choice_it_cannot_honor() -> Non
         resolve_advertised_tools(None, 'required')
 
 
+def test_direct_session_tracks_only_declared_tools() -> None:
+    """A session built directly on parameters with hidden tools tracks only the tools the connection advertised."""
+
+    def tool(name: str, **kwargs: Any) -> ToolDefinition:
+        return ToolDefinition(
+            name=name, parameters_json_schema={'type': 'object'}, tool_kind=name, ui_visibility='private', **kwargs
+        )
+
+    params = ModelRequestParameters(
+        function_tools=[tool('visible'), tool('deferred', defer_loading=True), tool('withheld'), tool('via_history')],
+        tool_visibility={'visible': 'visible', 'withheld': 'withheld', 'via_history': 'via_history'},
+    )
+    session = RealtimeSession(FakeRealtimeConnection([]), model_request_parameters=params)
+
+    assert [t.name for t in session._advertised_tools] == ['visible']  # pyright: ignore[reportPrivateUsage]
+    assert session._tool_kinds == {'visible': 'visible'}  # pyright: ignore[reportPrivateUsage]
+    assert session._tool_ui_visibilities == {'visible': 'private'}  # pyright: ignore[reportPrivateUsage]
+
+
 def _wav_content(pcm: bytes, sample_rate: int = 24000, channels: int = 1) -> BinaryContent:
     buffer = io.BytesIO()
     with wave.open(buffer, 'wb') as wav:

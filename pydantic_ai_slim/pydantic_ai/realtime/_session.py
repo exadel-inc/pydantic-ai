@@ -861,7 +861,7 @@ class RealtimeSession:
         # The function tools the model can call: the ones the connection opened with, then each revealed since (see
         # `_reveal_tools`). Only grows, and only by a reveal: the tools of each turn otherwise change only locally.
         self._advertised_tools: list[ToolDefinition] = list(
-            (model_request_parameters or ModelRequestParameters()).function_tools
+            (model_request_parameters or ModelRequestParameters()).declared_function_tools
         )
         # The `tool_kind` of each of those tools that has one, which the core promotes calls to their typed part with.
         # Deliberately shared with the core by reference and updated in place by `_reveal_tools`, so a call to a tool
