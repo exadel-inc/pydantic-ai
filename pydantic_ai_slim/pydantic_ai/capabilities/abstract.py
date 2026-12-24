@@ -12,7 +12,7 @@ from itertools import chain
 from typing import TYPE_CHECKING, Any, ClassVar, Final, Generic, Literal, Self, TypeAlias, get_args
 
 from pydantic import ValidationError
-from typing_extensions import TypedDict, deprecated
+from typing_extensions import TypeAliasType, TypedDict, deprecated
 
 from pydantic_ai import _utils
 from pydantic_ai._history_mirroring import keep_mirroring
@@ -86,16 +86,24 @@ _RunIdInputsFactory: TypeAlias = Callable[[], _RunIdInputs]
 # --- Handler type aliases for use in hook method signatures ---
 # These make it easier to write correct type annotations when subclassing AbstractCapability.
 
-AgentNode: TypeAlias = '_agent_graph.AgentNode[AgentDepsT, Any]'
+# `TypeAliasType` with forward-reference values keeps these subscriptable at runtime (e.g. `AgentNode[Any]`)
+# while `_agent_graph` stays a `TYPE_CHECKING`-only import to avoid a circular import.
+AgentNode = TypeAliasType('AgentNode', '_agent_graph.AgentNode[AgentDepsT, Any]', type_params=(AgentDepsT,))
 """Type alias for an agent graph node (`UserPromptNode`, `ModelRequestNode`, `CallToolsNode`)."""
 
-NodeResult: TypeAlias = '_agent_graph.AgentNode[AgentDepsT, Any] | End[FinalResult[Any]]'
+NodeResult = TypeAliasType(
+    'NodeResult', '_agent_graph.AgentNode[AgentDepsT, Any] | End[FinalResult[Any]]', type_params=(AgentDepsT,)
+)
 """Type alias for the result of executing an agent graph node: either the next node or `End`."""
 
 WrapRunHandler: TypeAlias = 'Callable[[], Awaitable[AgentRunResult[Any]]]'
 """Handler type for [`wrap_run`][pydantic_ai.capabilities.AbstractCapability.wrap_run]."""
 
-WrapNodeRunHandler: TypeAlias = 'Callable[[_agent_graph.AgentNode[AgentDepsT, Any]], Awaitable[_agent_graph.AgentNode[AgentDepsT, Any] | End[FinalResult[Any]]]]'
+WrapNodeRunHandler = TypeAliasType(
+    'WrapNodeRunHandler',
+    'Callable[[_agent_graph.AgentNode[AgentDepsT, Any]], Awaitable[_agent_graph.AgentNode[AgentDepsT, Any] | End[FinalResult[Any]]]]',
+    type_params=(AgentDepsT,),
+)
 """Handler type for [`wrap_node_run`][pydantic_ai.capabilities.AbstractCapability.wrap_node_run]."""
 
 WrapModelRequestHandler: TypeAlias = 'Callable[[ModelRequestContext], Awaitable[ModelResponse]]'
