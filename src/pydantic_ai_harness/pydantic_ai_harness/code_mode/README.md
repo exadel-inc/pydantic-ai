@@ -1129,6 +1129,10 @@ Code runs inside [Monty](https://github.com/pydantic/monty), a sandboxed Python 
   `asyncio.sleep` really wait, up to the sleep allowance in [Resource limits](#resource-limits), and
   in a Temporal workflow or an Azure Durable Task orchestration a sleep is a durable timer
 - No `import *`
+- A fresh REPL's first snippet is type-checked against the sandboxed functions' signatures before
+  it runs, and a type error is sent back to the model as a retry. Monty's stubs can reject valid
+  Python, and after a `restart` the check doesn't see the earlier session's imports; pass
+  `type_check=False` to run every snippet unchecked
 - Filesystem I/O needs an `os_access` handler or a `mount`; `os.getenv`/`os.environ` need an
   `os_access` handler
 - Approval-required (`requires_approval=True`) and external (`kind='external'`) tools stay native

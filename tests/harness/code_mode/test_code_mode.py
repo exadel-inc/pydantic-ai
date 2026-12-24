@@ -1709,6 +1709,17 @@ class TestCodeMode:
         result = await wrapper.call_tool('run_code', {'code': 'await later(x=1)'}, ctx, tools['run_code'])
         assert result.return_value == '1'
 
+    async def test_type_check_false_runs_the_first_snippet_unchecked(self) -> None:
+        """With `type_check=False`, a fresh REPL's first snippet runs without the static check."""
+        wrapper = CodeMode[object](type_check=False).get_wrapper_toolset(_build_function_toolset(add))
+        assert isinstance(wrapper, CodeModeToolset)
+        ctx = await build_ctx(None, wrapper)
+        tools = await wrapper.get_tools(ctx)
+
+        # The checker rejects `add(a='1', ...)`; unchecked, the call reaches the tool's argument validation.
+        result = await wrapper.call_tool('run_code', {'code': "await add(a='1', b=2)"}, ctx, tools['run_code'])
+        assert result.return_value == 3
+
     # ---------------------------------------------------------------------------
     # `for_run` / `for_run_step` lifecycle
     # ---------------------------------------------------------------------------
@@ -6123,6 +6134,7 @@ def test_agent_spec_schema_publishes_the_spec_expressible_fields() -> None:
             'resource_limits',
             'speculate',
             'tools',
+            'type_check',
         ]
     )
 
@@ -6135,6 +6147,7 @@ def test_from_spec_forwards_the_spec_fields() -> None:
         speculate='declared',
         id='code',
         allow_final_output=True,
+        type_check=False,
     )
     assert (
         code_mode.tools,
@@ -6143,6 +6156,7 @@ def test_from_spec_forwards_the_spec_fields() -> None:
         code_mode.speculate,
         code_mode.id,
         code_mode.allow_final_output,
+        code_mode.type_check,
     ) == (
         ['add'],
         5,
@@ -6150,6 +6164,7 @@ def test_from_spec_forwards_the_spec_fields() -> None:
         'declared',
         'code',
         True,
+        False,
     )
 
 
