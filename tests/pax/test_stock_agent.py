@@ -342,9 +342,9 @@ async def test_approval_gated_host_configuration(tmp_path: Path, monkeypatch: py
     assert 'gateway-secret' not in result.output
 
 
-async def test_stock_agent_and_self_delegate_load_user_global_instructions(tmp_path: Path) -> None:
+async def test_stock_agent_and_self_delegate_load_user_global_instructions(tmp_path: Path, fake_home: Path) -> None:
     """`open_stock_agent` defaults host user-global files off; opting in loads them on the agent and `self` once."""
-    claude = Path.home() / '.claude' / 'CLAUDE.md'
+    claude = fake_home / '.claude' / 'CLAUDE.md'
     claude.parent.mkdir(parents=True, exist_ok=True)
     claude.write_text('Global rule: skip heavy local runs.\n')
 

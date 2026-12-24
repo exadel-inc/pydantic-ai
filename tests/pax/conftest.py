@@ -127,6 +127,14 @@ def runtime_directory(runtime_root: Path, monkeypatch: pytest.MonkeyPatch) -> Pa
     return directory
 
 
+@pytest.fixture
+def fake_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The home folder a test writes to: a test that names it can't reach the developer's, even without this conftest."""
+    home = tmp_path / 'home'
+    monkeypatch.setenv('HOME', str(home))
+    return home
+
+
 @pytest.fixture(autouse=True)
 def isolated_environment(
     tmp_path: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch

@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import sys
+import tempfile
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -122,6 +123,9 @@ ENCRYPTED = "[Encrypted by Codex for OpenAI's models, and left out.]"
 
 
 def write_jsonl(path: Path, lines: Sequence[object]) -> Path:
+    # Sessions go under `~/.claude` and `~/.codex`: without the conftest's fake `HOME` they'd overwrite the real ones.
+    if not path.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve()):
+        raise RuntimeError(f'Refusing to write {path} outside the temporary directory')
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         ''.join((line if isinstance(line, str) else json.dumps(line)) + '\n' for line in lines), encoding='utf-8'
@@ -204,6 +208,15 @@ def claude_session(cwd: Path, *, session_id: str = CLAUDE_ID) -> Path:
             claude_entry('side', 'a3', 'assistant', [{'type': 'text', 'text': 'Sub-agent'}], isSidechain=True),
         ],
     )
+
+
+def test_write_jsonl_refuses_a_home_outside_the_temporary_directory(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without the conftest's fake `HOME`, the session helpers must not touch the developer's real transcripts."""
+    real = Path(tempfile.gettempdir()).resolve().parent / 'not-a-temporary-home'
+    monkeypatch.setenv('HOME', str(real))
+    with pytest.raises(RuntimeError, match='outside the temporary directory'):
+        claude_session(real)
+    assert not real.exists()
 
 
 def codex_session(cwd: Path, *, session_id: str = CODEX_ID, day: str = '01') -> Path:

@@ -1015,10 +1015,10 @@ async def test_repo_context_builtin_loads_the_workspace_instructions(
 
 @pytest.mark.parametrize('under_home', [True, False])
 async def test_repo_context_builtin_walks_up_by_default(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, under_home: bool
+    tmp_path: Path, fake_home: Path, monkeypatch: pytest.MonkeyPatch, under_home: bool
 ) -> None:
     # Under home the walk stops at home; elsewhere it stops at the repository root.
-    base = Path.home() if under_home else tmp_path / 'srv'
+    base = fake_home if under_home else tmp_path / 'srv'
     repo = base / 'repo'
     workspace = repo / 'pkg'
     workspace.mkdir(parents=True)
