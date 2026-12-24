@@ -723,6 +723,7 @@ async def test_steer_for_a_task_stopped_before_its_run_reaches_no_later_run() ->
                 await stopping
                 await running
                 assert (record.outcome, seen) == ('cancelled', [])
+                assert 'stale guidance' in record.output, 'its parent can send it again'
                 await owner.allow_resume(record.id)
                 resumed = Agent(
                     parent_model(resume=record.id),
@@ -731,6 +732,80 @@ async def test_steer_for_a_task_stopped_before_its_run_reaches_no_later_run() ->
                 await resumed.run('again', conversation_id='parent')
     assert record.output == 'child answer'
     assert 'stale guidance' not in str(seen)
+
+
+async def test_steer_refused_once_the_child_run_takes_no_more_messages() -> None:
+    owner = DelegationTasks()
+
+    async def run(record: DelegationTask) -> str:
+        assert owner.steer(record.id, 'early'), 'it waits for the run'
+        with owner.receiving(
+            conversation_id='parent', parent_id=record.id, enqueue=lambda part: None, steer=lambda text: None
+        ):
+            assert not owner.steer(record.id, 'queue closed'), 'its run read its last queued messages'
+        assert record.status == 'running'
+        assert not owner.steer(record.id, 'receiver gone'), 'its run is settling'
+        return 'done'
+
+    async with owner.opened():
+        await owner.delegate(
+            agent_name='worker',
+            prompt='go',
+            conversation_id='parent',
+            model=None,
+            background=False,
+            resume=None,
+            run=run,
+        )
+    (record,) = owner.records.values()
+    assert record.output == snapshot("""\
+done
+
+The task did not read these messages sent to it:
+
+early\
+""")
+
+
+async def test_steer_accepted_by_a_child_that_fails_unread_is_in_its_report() -> None:
+    owner = DelegationTasks()
+    enqueue_ids = iter(['read', 'unread'])
+
+    async def run(record: DelegationTask) -> str:
+        with owner.receiving(
+            conversation_id='parent',
+            parent_id=record.id,
+            enqueue=lambda part: None,
+            steer=lambda text: next(enqueue_ids),
+        ):
+            assert owner.steer(record.id, 'seen guidance')
+            assert owner.steer(record.id, 'lost guidance')
+            await owner.acknowledge('read')
+            raise RuntimeError('boom')
+
+    async with owner.opened():
+        await owner.delegate(
+            agent_name='worker',
+            prompt='go',
+            conversation_id='parent',
+            model=None,
+            background=False,
+            resume=None,
+            run=run,
+        )
+    (record,) = owner.records.values()
+    assert (record.outcome, record.output) == snapshot(
+        (
+            'failed',
+            """\
+RuntimeError: boom
+
+The task did not read these messages sent to it:
+
+lost guidance\
+""",
+        )
+    )
 
 
 async def test_promotion_and_targeted_cancellation(tmp_path: Path) -> None:

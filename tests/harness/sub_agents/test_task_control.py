@@ -19,6 +19,7 @@ from uuid import NAMESPACE_URL, uuid5
 import anyio
 import anyio.lowlevel
 import pytest
+from inline_snapshot import snapshot
 from opentelemetry.context import Context
 from opentelemetry.sdk.trace import Span, SpanProcessor, TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
@@ -2249,6 +2250,55 @@ class TestSubAgentWorker:
                 assert isinstance(await transport.receive('task:t1:parent'), TaskStartedEvent)
                 assert isinstance(await transport.receive('task:t1:parent'), TaskCompletedEvent)
         assert seen == ['Work.', 'Early.']
+
+    @pytest.mark.parametrize('retries', [0, 1])
+    async def test_a_message_a_failed_attempt_did_not_read_is_carried_on(self, retries: int) -> None:
+        handled = anyio.Event()
+
+        class Transport(InMemoryTransport):
+            received = 0
+
+            async def receive(self, mailbox: str) -> SubAgentMessageEvent:
+                if mailbox == 'task:t1:worker':
+                    self.received += 1
+                    # The worker handles each message it receives before it waits for the next.
+                    if self.received == 2:
+                        handled.set()
+                return await super().receive(mailbox)
+
+        transport = Transport()
+        seen: list[str] = []
+
+        async def respond(messages: list[ModelMessage]) -> ModelResponse:
+            if not handled.is_set():
+                await transport.send(TaskSteeredEvent(task_id='t1', agent_name='remote', message='Mid-run.'))
+                await handled.wait()
+                raise RuntimeError('flaky')
+            seen.extend(user_texts(messages))
+            return text('done')
+
+        worker = SubAgentWorker(
+            agents={'remote': Agent(scripted(respond))}, transport=transport, deps=None, retries=retries
+        )
+        await transport.send(TaskAssignedEvent(task_id='t1', agent_name='remote', prompt='Work.'))
+        with anyio.fail_after(READINESS_WAIT_TIMEOUT):
+            async with serving(worker):
+                assert isinstance(await transport.receive('task:t1:parent'), TaskStartedEvent)
+                if retries:
+                    assert isinstance(await transport.receive('task:t1:parent'), TaskRetriedEvent)
+                settled = await transport.receive('task:t1:parent')
+        if retries:
+            assert isinstance(settled, TaskCompletedEvent)
+            assert seen == ['Work.', 'Mid-run.'], 'the retry reads it'
+        else:
+            assert isinstance(settled, TaskFailedEvent)
+            assert settled.error == snapshot("""\
+RuntimeError: flaky
+
+The task did not read these messages sent to it:
+
+Mid-run.\
+""")
 
     async def test_a_cancel_request_before_a_task_runs_cancels_it(self) -> None:
         transport = InMemoryTransport()
@@ -4575,10 +4625,12 @@ class TestDelegationTasksConcurrency:
                     await delivered.wait()
             assert older == [] and newer[0].startswith('<task_output ')
 
+            def steer(text: str) -> str:
+                steered.append(text)
+                return f'steered-{len(steered)}'
+
             async def steered_run(record: DelegationTask) -> str:
-                with owner.receiving(
-                    conversation_id='root', parent_id=record.id, enqueue=enqueue([]), steer=steered.append
-                ):
+                with owner.receiving(conversation_id='root', parent_id=record.id, enqueue=enqueue([]), steer=steer):
                     inner = owner.receiving(
                         conversation_id='root', parent_id=record.id, enqueue=enqueue([]), steer=lambda text: None
                     )
