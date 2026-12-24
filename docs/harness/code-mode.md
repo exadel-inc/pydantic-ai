@@ -307,7 +307,7 @@ Durable engines that record nested calls as steps number them as they start, so 
 
 ## REPL state
 
-Variables, imports, and function definitions persist between `run_code` calls in one agent run; `restart: true` in the tool call resets them. If a worker crash or host-side execution failure invalidates the session, the model retry reports the reset and the nested calls already started, and the next snippet must recreate its state.
+Variables, imports, and function definitions persist between `run_code` calls in one agent run; `restart: true` in the tool call resets them. If a worker crash or host-side execution failure invalidates the session, the model retry reports the reset and the nested calls already started, and the next snippet must recreate its state. When a snippet imports a module the sandbox doesn't provide, the retry lists the functions the session provides and its `external_modules`, so the model uses those instead of trying other imports.
 
 ### Keep the REPL across runs
 
