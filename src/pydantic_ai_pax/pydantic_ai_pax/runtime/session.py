@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Generic, Literal, TypeVar, cast
 from uuid import uuid4
 
-from anyio import Lock, get_cancelled_exc_class, move_on_after, to_thread
+from anyio import CancelScope, Lock, get_cancelled_exc_class, move_on_after, to_thread
 
 from pydantic_ai import (
     Agent,
@@ -1583,9 +1583,7 @@ class Session(Generic[DepsT, OutputT]):
                 title_source=source.title_source,
                 model=self.model,
             )
-            saved = await self.conversations.save(summary=await self._with_checkout(copy), messages=copied)
-            self.summary = saved
-            self._messages = copied
+            await self._committed(summary=await self._with_checkout(copy), messages=copied)
             self._auxiliary_usage.clear()
             self.unread_steering = []
             if not truncated:
@@ -1630,11 +1628,12 @@ class Session(Generic[DepsT, OutputT]):
         self._messages = list(messages)
 
     async def _persist_messages(self, messages: Sequence[ModelMessage]) -> None:
-        if self.conversations is not None:
-            summary = replace(self.summary, outcome='ready', run_id=None, model=self.model)
-            self.summary = await self.conversations.save(summary=await self._with_checkout(summary), messages=messages)
-            self._unsaved_turn = False
-        self._messages = list(messages)
+        if self.conversations is None:
+            self._messages = list(messages)
+            return
+        summary = replace(self.summary, outcome='ready', run_id=None, model=self.model)
+        await self._committed(summary=await self._with_checkout(summary), messages=list(messages))
+        self._unsaved_turn = False
 
     async def commit_messages(self, messages: Sequence[ModelMessage]) -> None:
         """Persist a between-turn history replacement before publishing it."""
@@ -1808,7 +1807,9 @@ class Session(Generic[DepsT, OutputT]):
             if forking is not None:
                 # Recording the source makes this copy the one resuming the source continues next time.
                 copy = replace(fork_summary(saved.summary), forked_from=saved.summary.id)
-                summary = await self.conversations.save(summary=copy, messages=messages)
+                # The session moves to the copy as the store commits it, so a cancel past here leaves it there.
+                await self._committed(summary=copy, messages=list(messages))
+                summary = self.summary
                 await self._copy_repl(saved.summary.id, summary.id)
                 notice = (
                     f'{forking} Resumed a fork of it instead: {summary.title} ({summary.id}). '
@@ -1851,6 +1852,16 @@ class Session(Generic[DepsT, OutputT]):
             self._identity = await to_thread.run_sync(project_identity, self.workspace)
         checkout = git_checkout(self._identity)
         return summary if checkout is None else replace(summary, checkout=checkout)
+
+    async def _committed(self, *, summary: ConversationSummary, messages: list[ModelMessage]) -> None:
+        """Save `summary` with `messages` and make them this session's head.
+
+        Shielded, so an Esc or Ctrl+C landing in the save can't commit a revision the session never records.
+        """
+        assert self.conversations is not None
+        with CancelScope(shield=True):
+            self.summary = await self.conversations.save(summary=summary, messages=messages)
+            self._messages = messages
 
     def _mark_interrupted(self) -> None:
         self._messages = interrupted_history(self._messages)
