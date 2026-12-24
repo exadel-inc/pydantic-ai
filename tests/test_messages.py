@@ -904,6 +904,26 @@ def test_thinking_part_delta_apply_to_thinking_part_delta():
     result_part = chained.apply(part)
     assert result_part.provider_details == {'from_callable': 'yes', 'from_dict': 'also'}
 
+    # Composing deltas must match applying them one at a time, even when callables return only their own keys
+    part = ThinkingPart(content='', provider_details={'orig': 0})
+    seen: list[dict[str, Any] | None] = []
+
+    def second_details(d: dict[str, Any] | None) -> dict[str, Any]:
+        seen.append(d)
+        return {'second': 2}
+
+    second = ThinkingPartDelta(content_delta='b', provider_details=second_details)
+    for first in (
+        ThinkingPartDelta(content_delta='a', provider_details={'first': 1}),
+        ThinkingPartDelta(content_delta='a', provider_details=lambda d: {'first': 1}),
+    ):
+        sequential = second.apply(first.apply(part))
+        composed = second.apply(first)
+        assert isinstance(composed, ThinkingPartDelta)
+        assert composed.apply(part) == sequential
+        assert sequential.provider_details == {'orig': 0, 'first': 1, 'second': 2}
+    assert seen == [{'orig': 0, 'first': 1}] * 4
+
 
 def test_thinking_part_delta_callable_provider_details_serializable():
     # Reproduce the real streaming path: OpenAI's gpt-oss raw-CoT handler passes a callable
