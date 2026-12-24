@@ -8,7 +8,6 @@ one-time code, the user approves it in the browser, and `gh` keeps the token in 
 import os
 import queue
 import re
-import shutil
 import subprocess
 import threading
 import time
@@ -19,7 +18,7 @@ from urllib.parse import urlsplit
 from anyio import to_thread
 
 from pydantic_ai.exceptions import UserError
-from pydantic_ai_pax.runtime.processes import windows_program
+from pydantic_ai_pax.runtime.processes import absolute_program
 
 INSTALL = 'Install the GitHub CLI from https://cli.github.com, or use a token saved in /keys.'
 _TOKEN_VARIABLES = ('GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN')
@@ -33,8 +32,8 @@ CODE_TIMEOUT = 30.0
 
 
 def gh_command(*, windows: bool = os.name == 'nt') -> list[str] | None:
-    """How to run `gh`, or `None` when it is not installed: `gh.exe` from `windows_program` on Windows."""
-    path = windows_program('gh') if windows else shutil.which('gh')
+    """How to run `gh`, or `None` when it is not installed: from an absolute `PATH` entry, by `absolute_program`."""
+    path = absolute_program('gh', windows=windows)
     return None if path is None else [path]
 
 

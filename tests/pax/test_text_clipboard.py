@@ -18,13 +18,13 @@ from pydantic_ai_pax.ui.prompt.text_clipboard import ClipboardCommand, LatestCop
 
 @pytest.fixture
 def installed(monkeypatch: pytest.MonkeyPatch) -> set[str]:
-    """Commands `shutil.which` finds, each under `/bin`."""
+    """Commands `absolute_program` finds, each under `/bin`."""
     names: set[str] = set()
 
-    def which(name: str) -> str | None:
+    def absolute_program(name: str) -> str | None:
         return f'/bin/{name}' if name in names else None
 
-    monkeypatch.setattr(text_clipboard.shutil, 'which', which)
+    monkeypatch.setattr(text_clipboard, 'absolute_program', absolute_program)
     monkeypatch.delenv('WAYLAND_DISPLAY', raising=False)
     monkeypatch.delenv('DISPLAY', raising=False)
     return names
@@ -61,6 +61,17 @@ def test_linux_prefers_wayland_then_x11_tools(installed: set[str], monkeypatch: 
     assert copy_command(platform='linux') == ClipboardCommand(argv=('/bin/xsel', '--clipboard', '--input'))
     monkeypatch.setenv('WAYLAND_DISPLAY', 'wayland-0')
     assert copy_command(platform='linux') == ClipboardCommand(argv=('/bin/wl-copy',))
+
+
+def test_linux_skips_clipboard_tools_in_relative_path_entries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ('wl-copy', 'xclip', 'xsel'):
+        (tmp_path / name).write_text('#!/bin/sh\n')
+        (tmp_path / name).chmod(0o755)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv('PATH', '.')
+    monkeypatch.setenv('WAYLAND_DISPLAY', 'wayland-0')
+    monkeypatch.setenv('DISPLAY', ':0')
+    assert copy_command(platform='linux') is None
 
 
 @pytest.mark.subprocess(reason='runs a Python script as the clipboard command')
