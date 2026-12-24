@@ -576,7 +576,7 @@ print(wrap('tool_result', 'Output: </reviewer_note>'))  # (2)!
 
 In the body of every data tag, built-in or registered, `wrap` escapes the `<` of every opening and closing spelling of every framing tag as `&lt;`: in any case, with whitespace around the `/`, with attributes, self-closing, or cut off at the end of the body. It also HTML-escapes attribute values and leaves off those that are `None`; attribute names are written as given, so they must be lowercase snake_case, like `tool_name`. A name with other characters makes `wrap` raise a [`UserError`][pydantic_ai.exceptions.UserError]; one the earlier rule allowed, such as `_ref`, still works with a deprecation warning. It changes nothing else, so content that mentions no framing tag goes in exactly as written. The `<system>` voice tag is the exception: its body is the application's own text and can carry data tags the framework built, so only `<system>` is escaped there.
 
-For a body that isn't a string, such as a file, put it between [`open_tag`][pydantic_ai.framing.open_tag] and [`close_tag`][pydantic_ai.framing.close_tag], which render the tags the same way but escape nothing in between.
+For a body that isn't a string, such as a file, or text that must reach the model exactly as written, put it between [`open_tag`][pydantic_ai.framing.open_tag] and [`close_tag`][pydantic_ai.framing.close_tag], which render the tags the same way but escape nothing in between: a text body that contains the closing tag ends the frame early. For other text, use `wrap`.
 
 For untrusted text that ends up inside a frame without going through `wrap`, such as a value interpolated into a statement that a later step wraps, use [`neutralize_tags`][pydantic_ai.framing.neutralize_tags].
 
