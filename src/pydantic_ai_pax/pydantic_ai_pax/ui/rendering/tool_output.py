@@ -38,8 +38,17 @@ def color_system(console: Console) -> ColorSystemName | None:
 
 
 def terminal_text(text: str, *, keep: str = '\n\t') -> str:
-    """Make untrusted control characters inert before terminal rendering, except those in `keep`."""
-    return ''.join(char if char.isprintable() or char in keep else f'\\x{ord(char):02x}' for char in text)
+    r"""Make untrusted control characters inert before terminal rendering, except those in `keep`.
+
+    Escapes take Python's form: `\xNN` up to 0xFF, `\uNNNN` up to 0xFFFF and `\UNNNNNNNN` beyond.
+    """
+    return ''.join(char if char.isprintable() or char in keep else _escape(ord(char)) for char in text)
+
+
+def _escape(code: int) -> str:
+    if code <= 0xFF:
+        return f'\\x{code:02x}'
+    return f'\\u{code:04x}' if code <= 0xFFFF else f'\\U{code:08x}'
 
 
 def terminal_plain_text(text: str) -> str:
