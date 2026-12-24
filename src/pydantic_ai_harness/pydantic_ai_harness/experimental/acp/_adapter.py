@@ -401,8 +401,8 @@ class PydanticAIACPAgent(acp.Agent, Generic[AgentDepsT, OutputDataT]):
                 [`ACPSession`][pydantic_ai_harness.experimental.acp.ACPSession] setup (its `cwd`, MCP servers,
                 and capabilities). It returns an
                 [`ACPSessionConfig`][pydantic_ai_harness.experimental.acp.ACPSessionConfig] whose `deps`,
-                `capabilities`, `toolsets`, and optional `workspace` are applied to every run in that session. May be
-                sync or async.
+                `capabilities`, `toolsets`, and optional `workspace` are applied to every run in that session,
+                and whose optional `agent` replaces `agent` for that session. May be sync or async.
             permission_policy: Optional function deciding the scope under which an "always
                 allow"/"always reject" decision is remembered. Defaults to the exact call (tool
                 name plus arguments).
@@ -795,7 +795,8 @@ class PydanticAIACPAgent(acp.Agent, Generic[AgentDepsT, OutputDataT]):
         stop_reason: schema.StopReason = 'end_turn'
         deferred_results: DeferredToolResults | None = None
         run_input: list[UserContent] | None = user_content
-        output_type = [self._agent.output_type, DeferredToolRequests]
+        agent = self._session_agent(config)
+        output_type = [agent.output_type, DeferredToolRequests]
         approval_names, known_non_approval_names = self._scan_approval_names(config)
         turn = _TurnState(
             conn=conn,
@@ -815,7 +816,7 @@ class PydanticAIACPAgent(acp.Agent, Generic[AgentDepsT, OutputDataT]):
         try:
             while True:
                 with capture_run_messages() as captured:
-                    async with self._agent.run_stream_events(
+                    async with agent.run_stream_events(
                         run_input,
                         message_history=history,
                         deferred_tool_results=deferred_results,
@@ -1153,6 +1154,12 @@ class PydanticAIACPAgent(acp.Agent, Generic[AgentDepsT, OutputDataT]):
         """
         await self._send_update(turn, acp.update_tool_call(tool_call_id=tool_call_id, status=status))
 
+    def _session_agent(
+        self, config: ACPSessionConfig[AgentDepsT]
+    ) -> AbstractAgent[AgentDepsT, OutputDataT] | AbstractAgent[AgentDepsT, object]:
+        """The agent running this session: the session's own, else the adapter's."""
+        return self._agent if config.agent is None else config.agent
+
     def _static_toolsets(self, config: ACPSessionConfig[AgentDepsT]) -> list[AbstractToolset[AgentDepsT]]:
         """The toolsets visible without a live run context: agent, session, and statically-contributed.
 
@@ -1160,7 +1167,10 @@ class PydanticAIACPAgent(acp.Agent, Generic[AgentDepsT, OutputDataT]):
         `AgentToolset` it may return builds one per run, which needs a run context, so only a
         toolset counts here.
         """
-        toolsets: list[AbstractToolset[AgentDepsT]] = [*self._agent.toolsets, *(config.toolsets or [])]
+        toolsets: list[AbstractToolset[AgentDepsT]] = [
+            *self._session_agent(config).toolsets,
+            *(config.toolsets or []),
+        ]
         for capability in config.capabilities or ():
             contributed: AgentToolset[AgentDepsT] | None = capability.get_toolset()
             if isinstance(contributed, AbstractToolset):
