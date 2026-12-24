@@ -541,8 +541,10 @@ class TestMyEngine(DurableEngineSuite):
 - Return `False` from the `can_fork_mid_run` fixture if your engine can't recover a run from part of its record,
   and document that limit for your users.
 - The suite counts the requests a recovery must not make again: a capability's own model requests, and, under
-  `HarnessDurableEngineSuite`, the writes and reads of the stores the Harness cases use. They're counted in the test's
-  process. A case you add whose stand-ins make requests of their own overrides `count_requests` to count them too,
+  `HarnessDurableEngineSuite`, the writes and reads of the stores the Harness cases use and the files the local
+  workspace writes and the commands it runs. They're counted in the test's process. `HarnessDurableEngineSuite` also
+  makes `PydanticAIDocs`' remote fallback fail without opening a connection, so its case reads the docs from the
+  workspace or fails. A case you add whose stand-ins make requests of their own overrides `count_requests` to count them too,
   which keeps the suite's own counts.
 - Override `expected_units` and `model_request_unit` to pin the names your engine records, which a run recorded by
   an earlier release recovers by.

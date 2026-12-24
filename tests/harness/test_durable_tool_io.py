@@ -21,7 +21,7 @@ import asyncio
 import json
 import tempfile
 import uuid
-from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Generator
+from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Generator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -31,11 +31,14 @@ import pytest
 
 from pydantic_ai import Agent, AgentStreamEvent, RunContext, ToolDefinition
 from pydantic_ai.capabilities import AbstractCapability, LocalWorkspace, ValidatedToolArgs, durable_operation
+from pydantic_ai.capabilities.conformance import Calls
 from pydantic_ai.durable_exec.conformance import EngineRun, Recovery, Support
 from pydantic_ai.exceptions import UserError
 from pydantic_ai.messages import CapabilityEvent, ModelMessage, ModelRequest, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
+from pydantic_ai.toolsets import AbstractToolset
 from pydantic_ai_harness.conformance import CALLS as HARNESS_CALLS, HarnessDurableEngineSuite
+from pydantic_ai_harness.permissions import Permissions
 from pydantic_ai_harness.planning import (
     InMemoryPlanStore,
     PlanCompletedEvent,
@@ -190,6 +193,79 @@ class TestTheSuiteCountsTheHarnessStores(HarnessDurableEngineSuite):
     @pytest.fixture
     def can_fork_mid_run(self) -> bool:
         return False
+
+
+class TestTheSuiteCountsTheWorkspaceEffects(HarnessDurableEngineSuite):
+    """A recovery that writes a case's file or runs its command again fails the cell, though its units and output match.
+
+    The suite counts the file writes and command runs at the workspace backend, as it counts the stores.
+    """
+
+    cases = {name: HARNESS_CALLS[name] for name in ('FileSystem', 'Shell')}
+    support = dict.fromkeys(
+        cases,
+        Support(
+            'broken',
+            'its recovery runs the case again',
+            match=r"recovery made a request again: .*'workspace\.",
+            issue=14514,
+        ),
+    )
+    test_scenario = None  # pyright: ignore[reportAssignmentType]
+
+    @pytest.fixture(scope='class')
+    @classmethod
+    def engine(cls, tmp_path_factory: pytest.TempPathFactory) -> Generator[DBOSEngine, None, None]:
+        _launch(tmp_path_factory.mktemp('dbos'), 'durable_engine_suite_workspace_effects')
+        try:
+            yield _RestartingDBOSEngine()
+        finally:
+            DBOS.destroy()
+            _ENGINE_AGENTS.clear()
+
+    @pytest.fixture
+    def can_fork_mid_run(self) -> bool:
+        return False
+
+
+def _docs_out_of_reach(directory: Path) -> Sequence[AbstractCapability[None] | AbstractToolset[None]]:
+    """The `PydanticAIDocs` case, with its page out of the workspace's reach, as when an engine routes it wrongly."""
+    built = HARNESS_CALLS['PydanticAIDocs'].build(directory)
+    (directory / 'docs' / 'hooks.md').unlink()
+    return built
+
+
+def _permissions_skipped(directory: Path) -> list[AbstractCapability[None] | AbstractToolset[None]]:
+    """The `Permissions` case without `Permissions`, as when an engine skips `Permissions.before_tool_execute`."""
+    return [part for part in HARNESS_CALLS['Permissions'].build(directory) if not isinstance(part, Permissions)]
+
+
+class TestTheSuiteChecksWhatTheHarnessCasesDo(HarnessDurableEngineSuite):
+    """A run whose `PydanticAIDocs` falls back to the remote page, or whose `git push` isn't denied, fails the cell.
+
+    The run and its recovery would otherwise agree: both fetch the same page, and the scripted model answers the
+    same whether the push is denied or retried.
+    """
+
+    cases = {
+        'PydanticAIDocs': Calls(HARNESS_CALLS['PydanticAIDocs'].made, build=_docs_out_of_reach),
+        'Permissions': Calls(HARNESS_CALLS['Permissions'].made, build=_permissions_skipped),
+    }
+    support = {
+        'PydanticAIDocs': Support('broken', 'its page is out of reach', match=r'fetch .*remotely', issue=14879),
+        'Permissions': Support('broken', 'its rule never runs', match=r'`git push` .*not denied', issue=14879),
+    }
+    test_scenario = None  # pyright: ignore[reportAssignmentType]
+
+    @pytest.fixture(scope='class')
+    @classmethod
+    def engine(cls, tmp_path_factory: pytest.TempPathFactory) -> Generator[DBOSEngine, None, None]:
+        _launch(tmp_path_factory.mktemp('dbos'), 'durable_engine_suite_case_effects')
+        try:
+            yield DBOSEngine()
+        finally:
+            DBOS.destroy()
+            _ENGINE_AGENTS.clear()
 
 
 class TestARestartReadsTheWorkLogOnceMore(HarnessDurableEngineSuite):

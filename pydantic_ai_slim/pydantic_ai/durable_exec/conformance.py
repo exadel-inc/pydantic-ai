@@ -252,7 +252,8 @@ class DurableEngineSuite:
         """Count the requests the cases' stand-ins make from now on, by kind.
 
         The suite counts the model requests of a capability's own runs itself, and `HarnessDurableEngineSuite` the
-        stores its cases use; the core cases' stand-ins make no other request. Override it to count the stand-ins
+        stores its cases use and the local workspace's file writes and commands; the core cases' stand-ins make no
+        other request. Override it to count the stand-ins
         of a case of your own.
         """
         return dict
