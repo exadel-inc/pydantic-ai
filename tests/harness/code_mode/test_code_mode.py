@@ -1829,6 +1829,21 @@ class TestCodeMode:
         result = await agent.run('use code mode twice')
         assert result.output == '30'
 
+    async def test_max_retries_counts_steps_not_parallel_calls(self) -> None:
+        """Failing parallel `run_code` calls in one response spend one of `max_retries`, as documented."""
+
+        def model_fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            if sum(isinstance(message, ModelResponse) for message in messages) == 0:
+                return ModelResponse(
+                    parts=[ToolCallPart('run_code', {'code': 'undefined_name'}, tool_call_id=f'c{i}') for i in range(3)]
+                )
+            return ModelResponse(parts=[TextPart('done')])
+
+        agent: Agent[object, str] = Agent(FunctionModel(model_fn), capabilities=[CodeMode[object](max_retries=1)])
+
+        result = await agent.run('fail in parallel')
+        assert result.output == 'done'
+
     async def test_for_run_returns_fresh_instance_with_cleared_repl(self) -> None:
         """`for_run` must hand back a new toolset instance -- concurrent runs cannot share REPL state."""
         wrapper = CodeMode[object]().get_wrapper_toolset(_build_function_toolset(add))

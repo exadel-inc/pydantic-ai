@@ -285,6 +285,12 @@ Other limits:
 - **Run limit**: nested calls, plus the `run_code` call making them, count toward the run's
   [`tool_calls_limit`](https://pydantic.dev/docs/ai/core-concepts/agent/#usage-limits). A call that
   would exceed it ends the run with `UsageLimitExceeded`, even if the snippet catches it.
+- **Retries**: `max_retries` (default 3) counts model steps with a failed `run_code` call, not
+  failed calls: a response whose parallel `run_code` calls all fail spends one retry, and a step in
+  which every `run_code` call succeeds resets the count. To stop a model that repeats the same
+  failing snippet, add
+  [`DetectLoops`](https://pydantic.dev/docs/ai/harness/detect-loops/#loops-within-a-response),
+  which reports identical calls in one response (`repeated_parallel_call`) and across steps.
 
 To override the limits:
 
@@ -1159,7 +1165,7 @@ from pydantic_ai_harness import CodeMode
 
 CodeMode(
     tools='all',  # 'all', list[str], callable, or metadata dict
-    max_retries=3,  # retries on sandbox execution errors
+    max_retries=3,  # failed model steps (not calls) before the run ends
     max_tool_calls=100,  # nested tool calls per run_code call
     id='code_mode',  # one CodeMode per id; give a second one its own
     description=None,  # catalog entry shown while deferred

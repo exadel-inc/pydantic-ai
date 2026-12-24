@@ -152,7 +152,13 @@ class CodeMode(AbstractCapability[AgentDepsT]):
 
     _: KW_ONLY
     max_retries: int = 3
-    """Maximum number of retries for the `run_code` tool (syntax errors count as retries)."""
+    """Maximum number of retries for the `run_code` tool (syntax errors count as retries).
+
+    Retries are counted per model step, not per call: a response whose parallel `run_code` calls all
+    fail spends one retry, and a step in which every `run_code` call succeeds resets the count. To stop
+    a model that sends the same failing snippet many times, use `DetectLoops`, whose
+    `repeated_parallel_call` check catches identical calls within one response.
+    """
 
     id: str | None = 'code_mode'
     """Stable capability ID, so its instructions are addressable, `defer_loading=True` needs none, and a
