@@ -979,6 +979,26 @@ system message in the history it's handed for the application's, so the second p
 into the history itself: the contract's agent has no system prompt, so the application wrote none.
 """
 
+NO_HOST_ACCESS = Contract(
+    'no_host_access',
+    applies=lambda _, case: case.calls is not None,
+    exempt=dict.fromkeys(
+        ('CapabilityCreation', 'DynamicOutput'),
+        Exempt(
+            "by design: it imports the model's code from its `directory`, a host path, into the agent's process, so "
+            'it writes there itself and refuses a run whose workspace is not a writable `LocalWorkspace` (its '
+            "README's Trust boundary)"
+        ),
+    ),
+)
+"""A capability that runs with a workspace reaches the host only through it: while its calls run, nothing but a
+workspace backend (`pydantic_ai.workspaces`) launches a process or touches a path in the workspace's directory.
+
+An audit hook is the tripwire, so a capability that opens, lists, writes or runs on the host behind its workspace's
+back breaks it, as one would that ignored a sandboxed workspace. A case whose calls run with no workspace has nothing
+to check, and can't be exempt.
+"""
+
 Engine = Literal[
     'dbos', 'temporal', 'prefect', 'aws_lambda', 'absurd', 'pgtask', 'azure_durable_task', 'render', 'hatchet'
 ]
@@ -1297,6 +1317,7 @@ CONTRACTS = (
     WORKSPACE_FROM_FUNCTION,
     DECLARES_CALLS,
     SINK,
+    NO_HOST_ACCESS,
     DURABLE_DBOS,
     DURABLE_TEMPORAL,
     DEFAULT_ID_MATCHES_COMBINE,
