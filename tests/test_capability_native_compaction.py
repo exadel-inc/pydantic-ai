@@ -37,6 +37,7 @@ from pydantic_ai.capabilities import (
     AbstractCapability,
     CompactionRequest,
     CompactionResult,
+    Hooks,
     ModelFallback,
     NativeCompaction,
     WrapRunHandler,
@@ -250,6 +251,38 @@ async def test_native_compaction_keeps_a_tool_call_with_its_result():
     assert messages[1].parts == [ToolCallPart('compact_now', {}, tool_call_id='call')]
     assert isinstance(messages[2].parts[0], ToolReturnPart)
     assert result.compactions[0].kept_from == 1
+
+
+async def test_native_compaction_leaves_out_an_answered_request_scoped_prompt_mid_run():
+    """The compacted history is rendered as the full history renders it, so an answered request-scoped prompt is left out."""
+    model = CompactingModel('primary')
+    calls = 0
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return ModelResponse(parts=[ToolCallPart('compact_now', {}, tool_call_id='call')])
+        return ModelResponse(parts=[TextPart('done')])
+
+    async def remind(ctx: RunContext[Any], request_context: ModelRequestContext) -> ModelRequestContext:
+        if ctx.run_step == 1:
+            ctx.enqueue(SystemPromptPart('only now', scope='request'))
+        return request_context
+
+    model.function = respond
+    agent = Agent(model, capabilities=[Hooks(before_model_request=remind), NativeCompaction()])
+
+    @agent.tool
+    def compact_now(ctx: RunContext[Any]) -> str:
+        ctx.request_compaction()
+        return 'compacting'
+
+    await agent.run('Compact, please.', message_history=history())
+
+    [(compacted, _)] = model.compacted
+    assert compacted[:2] == history()
+    assert [[type(part).__name__ for part in message.parts] for message in compacted[2:]] == [['UserPromptPart']]
 
 
 async def test_native_compaction_keeps_the_system_prompt_when_a_tool_compacts_the_first_turn():

@@ -48,9 +48,12 @@ async def compact_with_model(
     # Compacted with the conversation's own request, so the provider reads its prompt cache.
     conversation = request.conversation_request
     model = conversation.model
+    # Rendered whole and then sliced, so the slice's last request reads as answered, as it is: rendered on its own,
+    # a request-scoped prompt in it would stay in, where the full history leaves it out.
+    rendered = model.prepare_messages(request.messages, conversation.parameters)
     compact_context = ModelRequestContext(
         model=model,
-        messages=request.messages[:kept_from],
+        messages=rendered[: _turn_start(rendered)],
         model_settings=conversation.settings,
         model_request_parameters=conversation.parameters,
     )
