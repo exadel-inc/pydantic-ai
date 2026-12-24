@@ -238,6 +238,14 @@ class CodeMode(AbstractCapability[AgentDepsT]):
     and call again.
     """
 
+    type_check: bool = True
+    """Type-check the first snippet of a fresh REPL against the sandboxed functions' signatures before it runs.
+
+    A snippet the checker rejects is returned to the model as a retry without running. Monty's type stubs
+    can reject valid Python, and after a `restart` the check sees none of the earlier session's imports;
+    set `False` to run every snippet unchecked.
+    """
+
     eager: bool = False
     """Execute complete streamed statements before the `run_code` call finishes.
 
@@ -367,6 +375,7 @@ class CodeMode(AbstractCapability[AgentDepsT]):
         monty_sandbox: str | None = None,
         dynamic_catalog: bool = True,
         allow_final_output: bool = False,
+        type_check: bool = True,
         **kwargs: Any,
     ) -> CodeMode[Any]:
         """Build from an agent spec, naming the fields a spec can express.
@@ -391,6 +400,7 @@ class CodeMode(AbstractCapability[AgentDepsT]):
             monty_sandbox=monty_sandbox,
             dynamic_catalog=dynamic_catalog,
             allow_final_output=allow_final_output,
+            type_check=type_check,
             **kwargs,
         )
 
@@ -442,6 +452,7 @@ class CodeMode(AbstractCapability[AgentDepsT]):
                 monty_sandbox=self.monty_sandbox,
                 repl_store=self.repl_store,
                 allow_final_output=self.allow_final_output,
+                type_check=self.type_check,
                 capability=self,
                 speculation=self._speculation,
             )
@@ -459,6 +470,7 @@ class CodeMode(AbstractCapability[AgentDepsT]):
             monty_sandbox=self.monty_sandbox,
             repl_store=self.repl_store,
             allow_final_output=self.allow_final_output,
+            type_check=self.type_check,
             capability=self,
             speculation=self._speculation,
         )

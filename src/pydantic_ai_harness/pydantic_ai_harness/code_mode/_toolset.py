@@ -1184,6 +1184,12 @@ class CodeModeToolset(WrapperToolset[AgentDepsT]):
     See [`CodeMode.allow_final_output`][pydantic_ai_harness.CodeMode.allow_final_output].
     """
 
+    type_check: bool = field(default=True, kw_only=True)
+    """Type-check a fresh REPL's first snippet against the sandboxed functions' signatures before it runs.
+
+    See [`CodeMode.type_check`][pydantic_ai_harness.CodeMode.type_check].
+    """
+
     repl_store: CodeModeReplStore[AgentDepsT] | None = field(default=None, kw_only=True, repr=False)
     """Keep the `run_code` REPL across agent runs in this store; unset, each run starts a fresh REPL.
 
@@ -1786,7 +1792,7 @@ class CodeModeToolset(WrapperToolset[AgentDepsT]):
 
         # Type-check only the first executed snippet. Monty's checker can reject valid later
         # snippets that reuse imports or pass a runtime-validated dict to a TypedDict parameter.
-        type_check = fresh_repl and bool(callable_defs or self.external_modules)
+        type_check = self.type_check and fresh_repl and bool(callable_defs or self.external_modules)
         type_check_stubs = self._build_type_check_stubs(callable_defs) if type_check else None
 
         # One collector is reused across eager feeds. This keeps the same output cap and error
