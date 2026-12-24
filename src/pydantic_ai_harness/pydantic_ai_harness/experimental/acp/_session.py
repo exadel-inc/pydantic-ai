@@ -10,6 +10,7 @@ from typing import Generic, Protocol, TypeAlias
 import anyio
 from acp import Client, schema
 
+from pydantic_ai.agent import AbstractAgent
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import ModelMessage
 from pydantic_ai.tools import AgentDepsT
@@ -77,6 +78,11 @@ class ACPSessionConfig(Generic[AgentDepsT]):
     [`CapabilityEvent`][pydantic_ai.messages.CapabilityEvent] its tools emit then has no owning
     capability to be attributed to, which is an error.
 
+    `agent` optionally replaces the adapter's agent for this session's runs, for an embedder that
+    builds an agent per session (for example one whose capabilities must be bound at construction,
+    such as a plugin set loaded from `cwd`). Its tools and `output_type` are used in place of the
+    adapter's agent's; the adapter's name and version still advertise the server as a whole.
+
     The session owns the workspace backend's lifecycle; the adapter does not tear it down.
     """
 
@@ -84,6 +90,7 @@ class ACPSessionConfig(Generic[AgentDepsT]):
     capabilities: Sequence[AbstractCapability[AgentDepsT]] | None = None
     toolsets: Sequence[AbstractToolset[AgentDepsT]] | None = None
     workspace: WorkspaceBackend | WorkspaceRef | None = None
+    agent: AbstractAgent[AgentDepsT, object] | None = None
 
 
 # A `Protocol` rather than a `Callable` alias so it stays subscriptable (`SessionConfigFunc[MyDeps]`)

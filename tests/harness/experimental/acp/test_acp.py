@@ -550,6 +550,39 @@ class TestSessionConfig:
         [(_id, _status, raw_output)] = client.tool_completions()
         assert raw_output == '/fixed'
 
+    async def test_session_agent_runs_the_session_with_its_own_tools(self) -> None:
+        # The session's agent replaces the adapter's for that session: its runs, and the pre-run
+        # approval scan that announces its approval-gated tool as `pending`.
+        executed: list[str] = []
+        adapter: PydanticAIACPAgent[None, str] = PydanticAIACPAgent(
+            Agent(TestModel(custom_output_text='adapter agent')),
+            session_config=lambda _s: ACPSessionConfig(deps=None, agent=_approval_agent(executed)),
+        )
+        client = FakeClient()
+        session_id = await _start(adapter, client)
+
+        await adapter.prompt(prompt=[acp.text_block('delete')], session_id=session_id)
+
+        assert executed == ['x']
+        [(_id, title, start_status)] = client.tool_starts()
+        assert (title, start_status) == ('delete_file', 'pending')
+        assert 'adapter agent' not in client.text()
+
+    async def test_session_agent_output_type_is_used(self) -> None:
+        class Weather(BaseModel):
+            city: str
+
+        adapter: PydanticAIACPAgent[None, str] = PydanticAIACPAgent(
+            Agent(TestModel()),
+            session_config=lambda _s: ACPSessionConfig(deps=None, agent=Agent(TestModel(), output_type=Weather)),
+        )
+        client = FakeClient()
+        session_id = await _start(adapter, client)
+
+        await adapter.prompt(prompt=[acp.text_block('weather?')], session_id=session_id)
+
+        assert set(json.loads(client.text())) == {'city'}
+
 
 class TestStreaming:
     async def test_text_is_streamed_then_turn_ends(self) -> None:

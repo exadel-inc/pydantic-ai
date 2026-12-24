@@ -142,7 +142,7 @@ if __name__ == '__main__':
     run_acp_stdio_sync(agent, session_config=session_config)
 ```
 
-The factory runs once per session with the client's [`ACPSession`][pydantic_ai_harness.experimental.acp.ACPSession] setup (its `cwd`, `mcp_servers`, and capabilities) and returns an [`ACPSessionConfig`][pydantic_ai_harness.experimental.acp.ACPSessionConfig] whose `deps`, `capabilities`, `toolsets`, and optional `workspace` apply to every run in that session. This is correct across multiple concurrent sessions in one process, where a single static `FileSystem` could not be.
+The factory runs once per session with the client's [`ACPSession`][pydantic_ai_harness.experimental.acp.ACPSession] setup (its `cwd`, `mcp_servers`, and capabilities) and returns an [`ACPSessionConfig`][pydantic_ai_harness.experimental.acp.ACPSessionConfig] whose `deps`, `capabilities`, `toolsets`, and optional `workspace` apply to every run in that session. This is correct across multiple concurrent sessions in one process, where a single static `FileSystem` could not be. To build a different agent per session (for example one whose capabilities must be bound at construction), return it as the config's optional `agent`; that session's runs then use it in place of the agent passed to the adapter.
 
 Use `capabilities` for session behavior so hooks, instructions, ordering constraints, and capability event ownership are preserved. Keep `toolsets` for bare toolsets such as MCP servers. Session capabilities and toolsets are added to the agent's own configuration.
 
