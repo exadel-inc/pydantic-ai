@@ -4377,6 +4377,12 @@ class Agent(AbstractAgent[AgentDepsT, OutputDataT]):
         # `DynamicCapability` resolved to. The agent's own were checked when its durability capability bound.
         if (spec := durable_container_spec(resolved_layers)) is not None:
             reject_durable_unsupported(resolved_layers, spec, where='run')
+        # The agent's own capabilities bound their durable operations at construction; what `for_run`
+        # resolved them to may declare others. The run's additions are `_validate_runtime_capabilities`'.
+        if (durability := find_durability(base_capability)) is not None:
+            durability._validate_resolved_agent_capabilities(  # pyright: ignore[reportPrivateUsage]
+                resolved_layers[: len(resolved_layers) - len(extra_capabilities)], run_capabilities=resolved_layers
+            )
         base_capability._validate_runtime_capabilities(  # pyright: ignore[reportPrivateUsage]
             ctx,
             [

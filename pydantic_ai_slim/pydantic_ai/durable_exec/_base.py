@@ -25,6 +25,7 @@ from contextlib import (
 from contextvars import ContextVar, copy_context
 from dataclasses import fields, replace
 from functools import partial
+from itertools import chain
 from typing import Any, ClassVar, Literal, NamedTuple, Protocol, Self, TypeVar, cast, runtime_checkable
 from weakref import ReferenceType, ref
 
@@ -1400,6 +1401,41 @@ class BaseDurabilityCapability(AbstractCapability[AgentDepsT]):
             f'contributes or its own `@durable_operation` methods. Attach all capabilities at agent construction '
             f'time so `{type(self).__name__}.for_agent()` can register their durable {self.durable_unit_plural}.'
         )
+
+    def _validate_resolved_agent_capabilities(
+        self,
+        capabilities: Sequence[AbstractCapability[Any]],
+        *,
+        run_capabilities: Sequence[AbstractCapability[Any]],
+    ) -> None:
+        """Refuse a durable operation the agent's capabilities resolved by `for_run` declare but the agent didn't bind.
+
+        Operations bind when the agent is built, from the capabilities it is built with, so one a `for_run`
+        replacement brings along would dispatch nowhere and run inline in the durable container instead.
+        `run_capabilities` are all the run resolved, the run's own additions included: when a bound `id` is
+        missing from them, `_prepare_run_context` refuses the run with the more specific reason.
+        """
+        if not self.in_durable_context:
+            return
+        present = {leaf.id for capability in run_capabilities for leaf in leaf_capabilities(capability)}
+        if any(capability_id not in present for capability_id, _ in self._bound_capability_operations):
+            return
+        unbound: list[str] = []
+        for leaf in chain.from_iterable(leaf_capabilities(capability) for capability in capabilities):
+            declarations = collect_capability_operations(operation_capability(leaf))
+            if not declarations or (capability_id := _operation_capability_id(leaf)) is None:
+                continue
+            if names := sorted(
+                name for name in declarations if (capability_id, name) not in self._bound_capability_operations
+            ):
+                unbound.append(f'{capability_id!r} ({", ".join(names)})')
+        if unbound:
+            raise UserError(
+                'A capability resolved by `for_run` declares durable operations the agent did not bind: '
+                f'{", ".join(unbound)}. The durable engine binds operations when a capability is bound to the '
+                f'agent, so these would run inline in the {self.engine_name} {self.durable_container_noun}, '
+                'not durably. Declare them on the capability the agent is built with.'
+            )
 
     def _validate_override_capabilities(self, capabilities: Sequence[AbstractCapability[AgentDepsT]]) -> None:
         """Validate what `override(capabilities=...)` keeps of the agent's own capabilities.

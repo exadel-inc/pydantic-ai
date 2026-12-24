@@ -1649,6 +1649,49 @@ async def test_run_replacement_that_drops_the_bound_id_is_refused() -> None:
     )
 
 
+class GainsOperationsForRun(AbstractCapability[Any]):
+    """Declares no durable operations, but is replaced for the run by a capability that does."""
+
+    id = 'gains_operations'
+
+    async def for_run(self, ctx: RunContext[Any]) -> AbstractCapability[Any]:
+        return Operations()
+
+
+class GainsAnotherOperationForRun(Operations):
+    """Binds its own durable operation, but is replaced for the run by a subclass that declares one more."""
+
+    async def for_run(self, ctx: RunContext[Any]) -> AbstractCapability[Any]:
+        return GainsAnotherOperationReplacement()
+
+
+class GainsAnotherOperationReplacement(GainsAnotherOperationForRun):
+    @durable_operation('recalculate')
+    async def recalculate(self, ctx: RunContext[Any]) -> int: ...  # pragma: no cover
+
+
+@pytest.mark.parametrize(
+    'capability,expected',
+    [
+        pytest.param(lambda: GainsAnotherOperationForRun(), "'operations' (recalculate)", id='same_id_extra_operation'),
+        pytest.param(lambda: GainsOperationsForRun(), "'operations' (calculate)", id='new_capability'),
+    ],
+)
+async def test_run_replacement_with_operations_the_agent_did_not_bind_is_refused(
+    capability: Callable[[], AbstractCapability[Any]], expected: str
+) -> None:
+    """A `for_run` replacement's own durable operations were never bound, so they'd run inline in the container."""
+    agent = Agent(TestModel(), name='unbound_operations', capabilities=[capability(), RecordingDurability()])
+
+    with pytest.raises(UserError) as exc_info:
+        await agent.run('test')
+    assert str(exc_info.value) == (
+        f'A capability resolved by `for_run` declares durable operations the agent did not bind: {expected}. '
+        'The durable engine binds operations when a capability is bound to the agent, so these would run '
+        'inline in the recording journal, not durably. Declare them on the capability the agent is built with.'
+    )
+
+
 async def test_shared_capability_dispatch_is_scoped_to_each_agent() -> None:
     capability = Operations()
     first_agent = Agent(TestModel(), name='first_agent', capabilities=[capability, RecordingDurability()])
