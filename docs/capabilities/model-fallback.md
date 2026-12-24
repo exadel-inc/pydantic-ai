@@ -525,9 +525,10 @@ The exception and response handlers in `fallback_on` run in workflow code, not i
 A model `ModelFallback` moves to is rebuilt for its activity like any model a run uses: a model name string is built on the worker, and a model instance must be registered with the durability capability's `models`, then given to `ModelFallback` by that name:
 
 ```python {title="model_fallback_temporal.py"}
+from pydantic_ai_harness.temporal import TemporalDurability
+
 from pydantic_ai import Agent
 from pydantic_ai.capabilities import ModelFallback
-from pydantic_ai.durable_exec.temporal import TemporalDurability
 from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.providers.anthropic import AnthropicProvider
 

@@ -220,8 +220,8 @@ resume token. It can answer right away as the other forms do, or hand the token 
 Slack message, and return `None`. The answer then arrives when your code resolves the token with the
 JSON form of an `AskUserResponse`: with `resolve_external_event` from `pydantic_ai.external_events` in
 process, or through the engine's API, such as `resolve_external_event(client, token, payload)` from
-`pydantic_ai.durable_exec.temporal`, `resolve_external_event(token, payload)` from
-`pydantic_ai.durable_exec.dbos` or `pydantic_ai.durable_exec.prefect`, or AWS Lambda's
+`pydantic_ai_harness.temporal`, `resolve_external_event(token, payload)` from
+`pydantic_ai_harness.dbos` or `pydantic_ai_harness.prefect`, or AWS Lambda's
 `SendDurableExecutionCallbackSuccess`.
 
 ```python

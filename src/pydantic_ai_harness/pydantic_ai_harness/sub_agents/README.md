@@ -589,7 +589,7 @@ Without `include_self`, `dynamic_agents`, or `task_control`, a delegation runs i
 ```python {test="skip"}
 from pydantic_ai import Agent
 from pydantic_ai.capabilities import SetToolMetadata
-from pydantic_ai.durable_exec.temporal import TemporalDurability
+from pydantic_ai_harness.temporal import TemporalDurability
 from pydantic_ai_harness.sub_agents import SubAgent, SubAgents
 
 worker = Agent('anthropic:claude-opus-5-5', name='worker', capabilities=[TemporalDurability()])

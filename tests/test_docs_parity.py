@@ -98,3 +98,30 @@ def test_front_page_coder_examples_name_a_workspace():
 def test_front_pages_have_no_em_dashes():
     for path in FRONT_PAGES:
         assert '—' not in path.read_text(), f'em dash found in {path.relative_to(ROOT)}'
+
+
+CORE_ENGINE_IMPORT = re.compile(r'from `?pydantic_ai\.durable_exec\.(temporal|dbos|prefect)(?: import|`)')
+
+
+def test_docs_import_temporal_dbos_and_prefect_from_harness():
+    """Snippets and prose import Temporal, DBOS and Prefect from `pydantic_ai_harness.<engine>`, so docs show one path.
+
+    The core path keeps working until v3. The pages under `docs/durable_execution/` and the engines' own
+    READMEs explain both paths, and the changelog records history, so they are left out.
+    """
+    harness = ROOT / 'src' / 'pydantic_ai_harness'
+    engine_readmes = {
+        harness / 'pydantic_ai_harness' / engine / 'README.md' for engine in ('temporal', 'dbos', 'prefect')
+    }
+    paths = [
+        ROOT / 'README.md',
+        *(p for p in (ROOT / 'docs').rglob('*.md') if 'durable_execution' not in p.parts and p.name != 'changelog.md'),
+        *(p for p in harness.rglob('*.md') if p not in engine_readmes),
+    ]
+    offenders = [
+        f'{path.relative_to(ROOT)}:{lineno}'
+        for path in paths
+        for lineno, line in enumerate(path.read_text(encoding='utf-8').splitlines(), 1)
+        if CORE_ENGINE_IMPORT.search(line)
+    ]
+    assert not offenders, f'import from `pydantic_ai_harness.<engine>` instead: {offenders}'

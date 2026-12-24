@@ -71,9 +71,9 @@ from typing import Any
 import logfire
 from dbos import DBOS
 from fastapi import FastAPI
+from pydantic_ai_harness.dbos import DBOSDurability
 
 from pydantic_ai import Agent, DeferredToolRequests
-from pydantic_ai.durable_exec.dbos import DBOSDurability
 
 logfire.configure(send_to_logfire='if-token-present')
 logfire.instrument_pydantic_ai()

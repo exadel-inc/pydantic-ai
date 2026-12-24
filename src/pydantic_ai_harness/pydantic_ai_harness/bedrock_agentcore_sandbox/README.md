@@ -276,7 +276,7 @@ import asyncio
 import uuid
 
 from pydantic_ai import Agent
-from pydantic_ai.durable_exec.temporal import PydanticAIPlugin, PydanticAIWorkflow, TemporalDurability
+from pydantic_ai_harness.temporal import PydanticAIPlugin, PydanticAIWorkflow, TemporalDurability
 from pydantic_ai_harness.bedrock_agentcore_sandbox import BedrockAgentCoreSandbox
 from pydantic_ai_harness.coder import Coder
 from temporalio import workflow

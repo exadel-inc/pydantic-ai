@@ -291,8 +291,8 @@ A coding run can take an hour. To survive a crashed worker or a deploy mid-run, 
 ```python
 from pydantic_ai import Agent
 from pydantic_ai.capabilities import LocalWorkspace
-from pydantic_ai.durable_exec.temporal import TemporalDurability
 from pydantic_ai_harness.coder import Coder
+from pydantic_ai_harness.temporal import TemporalDurability
 
 agent = Agent(
     '{{ anthropic:large }}',
