@@ -98,6 +98,8 @@ class MCP(NativeOrLocalTool[AgentDepsT]):
     _telemetry_url_derived_id: str | None = field(init=False, repr=False, compare=False, default=None)
     """Whether the final configured ID came from the URL (retained by capability merges)."""
 
+    _native_tool_type = MCPServerTool
+
     def __init__(
         self,
         url: str | None = None,

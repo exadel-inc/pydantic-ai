@@ -14,14 +14,14 @@ import warnings
 from collections.abc import Callable, Iterator
 from contextlib import nullcontext
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Self, TypeVar, cast, get_args, get_type_hints
 from unittest.mock import AsyncMock, patch
 
 import httpx2
 import pytest
-from pydantic import SecretStr, TypeAdapter
+from pydantic import SecretStr, TypeAdapter, ValidationError
 
 import pydantic_ai.providers
 from pydantic_ai import Capability as TopLevelCapability
@@ -88,9 +88,11 @@ from pydantic_ai.native_tools import (
     NATIVE_TOOL_TYPES,
     AbstractNativeTool,
     CodeExecutionTool,
+    ImageGenerationTool,
     MCPServerTool,
     WebFetchTool,
     WebSearchTool,
+    XSearchTool,
 )
 from pydantic_ai.native_tools._tool_search import ToolSearchTool
 from pydantic_ai.providers import Provider
@@ -310,6 +312,35 @@ def test_agent_from_spec_image_generation():
     children = agent._root_capability.capabilities  # pyright: ignore[reportPrivateUsage]
     cap = next(c for c in children if isinstance(c, ImageGeneration))
     assert cap.local is False
+
+
+@pytest.mark.parametrize(
+    'name, arguments, expected',
+    [
+        ('WebSearch', {'native': {'search_context_size': 'high'}}, WebSearchTool(search_context_size='high')),
+        ('WebFetch', {'native': {'max_uses': 2}}, WebFetchTool(max_uses=2)),
+        ('XSearch', {'native': {'from_date': '2025-01-01'}}, XSearchTool(from_date=datetime(2025, 1, 1))),
+        ('ImageGeneration', {'native': {'aspect_ratio': '1:1'}}, ImageGenerationTool(aspect_ratio='1:1')),
+        (
+            'MCP',
+            {'url': 'https://mcp.example.com', 'native': {'id': 'example', 'url': 'https://mcp.example.com'}},
+            MCPServerTool(id='example', url='https://mcp.example.com'),
+        ),
+    ],
+)
+def test_agent_from_spec_native_mapping_loads_as_tool(
+    name: str, arguments: dict[str, Any], expected: AbstractNativeTool
+):
+    """A `native` mapping in a spec is validated into the capability's native tool when the spec loads."""
+    agent = Agent.from_spec({'model': 'test', 'capabilities': [{name: arguments}]})
+    children = agent._root_capability.capabilities  # pyright: ignore[reportPrivateUsage]
+    cap = next(c for c in children if type(c).__name__ == name)
+    assert cap.native == expected  # pyright: ignore[reportAttributeAccessIssue,reportUnknownMemberType]
+
+
+def test_agent_from_spec_native_mapping_with_mistyped_field_fails_at_load():
+    with pytest.raises(ValidationError, match='search_context_size'):
+        Agent.from_spec({'model': 'test', 'capabilities': [{'WebSearch': {'native': {'search_context_size': 'huge'}}}]})
 
 
 def test_agent_from_spec_deprecated_fallback_model_key():
@@ -4746,6 +4777,14 @@ def test_native_or_local_base_no_default_native():
 
     with pytest.raises(UserError, match='native=True requires a subclass'):
         NativeOrLocalTool()
+
+
+def test_native_or_local_base_rejects_native_mapping():
+    """The base class has no native tool type to validate a mapping into."""
+    from pydantic_ai.capabilities.native_or_local import NativeOrLocalTool
+
+    with pytest.raises(UserError, match='`native` must be an `AbstractNativeTool` instance, not a mapping'):
+        NativeOrLocalTool(native={'kind': 'web_search'})  # pyright: ignore[reportArgumentType]
 
 
 def test_native_tool_from_spec_no_args():
