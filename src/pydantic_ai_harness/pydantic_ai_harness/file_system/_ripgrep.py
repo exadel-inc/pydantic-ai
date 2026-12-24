@@ -125,6 +125,24 @@ async def run_ripgrep(
     return results, truncated, unreadable
 
 
+async def list_oversized(workspace: Workspace, arguments: Sequence[str], *, cwd: str, max_bytes: int) -> list[str]:
+    """The files `rg --files` lists in `cwd` with `arguments` that are over `max_bytes`, which `--max-filesize` skips.
+
+    The paths are as `rg` prints them, relative to `cwd`. A `'windows'` workspace has no `find` to size them with, so
+    there none are listed.
+    """
+    if workspace.platform == 'windows':
+        return []
+    argv = ['rg', '--null', '--color=never', '--files', *arguments]
+    sizer = f'find "$@" -prune -type f -size +{max_bytes}c -print0'
+    script = (
+        f'cd {shlex.quote(cwd)} || exit\n'
+        f'{shlex.join(argv)} | xargs -0 sh -c {shlex.quote(sizer)} sh | head -c {MAX_OUTPUT_BYTES}'
+    )
+    result = await workspace.run(script, shell=True, timeout=SEARCH_TIMEOUT)
+    return result.stdout.split('\0')[:-1]
+
+
 async def _run_windows(workspace: Workspace, argv: list[str], cwd: str) -> tuple[str, bool, str, str]:
     """Run `rg` without a shell: its output, whether it was cut, its exit status, and its stderr.
 
