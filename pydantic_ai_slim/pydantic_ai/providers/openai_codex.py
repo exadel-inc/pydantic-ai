@@ -481,7 +481,8 @@ class OpenAICodexProvider(OAuthCredentialsProvider[OpenAICodexCredentials]):
 
     @property
     def canonical_system(self) -> str:
-        # The Codex backend and the OpenAI API accept each other's encrypted reasoning and compaction items.
+        # The OpenAI API uses the Codex backend's compaction items. It accepts its encrypted reasoning without an error
+        # but ignores it, so `OpenAIResponsesModel` sends that reasoning to it as summary text instead.
         return 'openai'
 
     @property
