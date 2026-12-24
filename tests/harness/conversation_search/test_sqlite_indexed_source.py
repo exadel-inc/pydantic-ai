@@ -232,8 +232,12 @@ class TestSqliteIndexedHistorySource:
 
     async def test_a_match_holds_the_original_messages(self, tmp_path: Path) -> None:
         store = SqliteStepStore(database=tmp_path / 'sessions.db')
+        # Explicitly empty metadata stays `{}`, not `None`, so the match is the stored message exactly.
         message = ModelRequest(
-            parts=[ToolReturnPart(tool_name='finish', content='the DENIED detail', tool_call_id='t1', outcome='denied')]
+            parts=[
+                ToolReturnPart(tool_name='finish', content='the DENIED detail', tool_call_id='t1', outcome='denied')
+            ],
+            metadata={},
         )
         await _seed_run(store, 'r1', [message])
 

@@ -55,7 +55,7 @@ from pydantic_ai.models.test import TestModel
 from pydantic_ai.tools import RunContext
 from pydantic_ai.toolsets import FunctionToolset
 from pydantic_ai.usage import RunUsage
-from pydantic_ai_harness import HarnessDeprecationWarning
+from pydantic_ai_harness import GuardrailResult, HarnessDeprecationWarning, InputGuardrail
 from pydantic_ai_harness.background_tools import BackgroundToolResultPart
 from pydantic_ai_harness.compaction import ResetCompaction, SlidingWindowCompaction, SummarizingCompaction
 from pydantic_ai_harness.compaction._summarizing_compaction import SUMMARY_PREFIX
@@ -547,6 +547,47 @@ class TestSnapshotHistorySource:
         stamped_reply = replace(reply, timestamp=datetime.now(UTC), run_id='r1', conversation_id='c1')
         assert message_hash(reply) == message_hash(stamped_reply)
         assert message_hash(request) != message_hash(_reply('done'))
+
+    async def test_explicitly_empty_request_metadata_survives_screening_and_reconstruction(
+        self, tmp_path: Path
+    ) -> None:
+        # An `InputGuardrail` rewrites the prompt part in place, so a request whose `metadata` is an explicitly
+        # empty dict keeps it: `{}` and `None` serialize differently, so turning one into the other would change
+        # the dedup key between snapshots. Reconstruction must also keep `{}` on a request a compaction merged,
+        # which is rebuilt without the parts the record already holds.
+        store = SqliteStepStore(database=tmp_path / 'runs.db')
+        agent: Agent[None, str] = Agent(
+            FunctionModel(lambda messages, info: _reply('noted')),
+            capabilities=[
+                InputGuardrail(guard=lambda prompt: GuardrailResult.replace(prompt.replace('42', '[redacted]'))),
+                StepPersistence(store=store, agent_name='a'),
+            ],
+        )
+        prompt = ModelRequest(parts=[UserPromptPart(content='the ZEBRA passphrase is 42')], metadata={})
+        result = await agent.run(message_history=[prompt], conversation_id='c1')
+        (run,) = await store.list_runs(conversation_id='c1')
+
+        history = await SnapshotHistorySource(store).run_history(run_id=run.run_id)
+
+        assert [message_hash(message) for message in history] == [
+            message_hash(message) for message in result.all_messages()
+        ]
+        assert history[0].metadata == {}
+        assert [part.content for part in history[0].parts if isinstance(part, UserPromptPart)] == [
+            'the ZEBRA passphrase is [redacted]'
+        ]
+
+        earlier = UserPromptPart(content='the earlier OKAPI detail')
+        merged = ModelRequest(parts=[earlier, UserPromptPart(content='the later HERON detail')], metadata={})
+        await store.register_run(RunRecord(run_id='r2'))
+        await store.save_snapshot(
+            ContinuableSnapshot(run_id='r2', step_index=0, messages=[ModelRequest(parts=[earlier]), _reply('ok')])
+        )
+        await store.save_snapshot(ContinuableSnapshot(run_id='r2', step_index=1, messages=[merged, _reply('done')]))
+
+        reconstructed = await SnapshotHistorySource(store).run_history(run_id='r2')
+
+        assert reconstructed[2] == ModelRequest(parts=[merged.parts[1]], metadata={})
 
     async def test_stamped_boundary_request_does_not_duplicate_serialized_history(self, tmp_path: Path) -> None:
         # pydantic-ai-harness#810: `StepPersistence.after_node_run` saves the
