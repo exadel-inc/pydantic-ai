@@ -8417,13 +8417,14 @@ def _chain_provider_details(
 ) -> ProviderDetailsDelta:
     """Combine two `ThinkingPartDelta`s' `provider_details`, `new` applying on top of `existing`."""
     if callable(new):
-        if callable(existing):
 
-            def chained_both(d: dict[str, Any] | None) -> dict[str, Any]:
-                return new(existing(d))
+        def chained_new(d: dict[str, Any] | None) -> dict[str, Any]:
+            # Mirror applying both deltas in turn: merge `existing` into `d`, then merge `new`'s result on top
+            first = existing(d) if callable(existing) else existing
+            merged = {**(d or {}), **(first or {})}
+            return {**merged, **new(merged or None)}
 
-            return chained_both
-        return new  # pragma: no cover
+        return chained_new
     if callable(existing):
 
         def chained_dict(d: dict[str, Any] | None) -> dict[str, Any]:
