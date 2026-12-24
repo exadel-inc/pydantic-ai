@@ -1321,7 +1321,7 @@ def test_merge_group_counts_a_carried_pull_request_that_merged_as_judged(tmp_pat
     env = {**ENV, 'MERGE_GROUP_SHA': GROUP, 'GITHUB_STEP_SUMMARY': str(summary)}
     assert review_gates.reconcile_reviews(github, env) == 0
     assert merge_group_statuses(github)['github-dir'] == 'success'
-    assert '#8: already merged.' in summary.read_text()
+    assert r'\#8\: already merged\.' in summary.read_text()
 
 
 @pytest.mark.parametrize('base_head', [GROUP, AHEAD_GROUP], ids=['is-base-head', 'ancestor-of-base-head'])
@@ -1562,6 +1562,15 @@ def test_the_report_prints_inside_a_command_stopping_wrapper(capsys: pytest.Capt
     forged = [line for line in lines if line in {'::warning::forged', '##[warning]forged'}]
     assert forged and all(line in wrapped for line in forged)
     assert len([line for line in wrapped if line in forged]) == len(forged)
+
+
+def test_the_step_summary_writes_paths_as_literal_text(tmp_path: Path):
+    summary = tmp_path / 'summary.md'
+    hostile = review_gates.Verdict(failures=['Changed [x](https://evil)\n## y`<b>*_.md\r'])
+    review_gates.publish_verdicts(
+        ReviewGitHub(), GROUP, {'github-dir': hostile}, {'GITHUB_STEP_SUMMARY': str(summary)}, 'url'
+    )
+    assert summary.read_text().splitlines()[-1] == r'Changed \[x\]\(https\:\/\/evil\)\\n\#\# y\`\<b\>\*\_\.md\\r'
 
 
 @pytest.mark.parametrize(
