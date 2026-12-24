@@ -1007,6 +1007,53 @@ class TestPeers:
         assert await inbox.pending() == []
         assert (await sender.send(target.id, 'hold the deploy', key='hold')).status == 'delivered'
 
+    async def test_message_arriving_in_the_step_that_pauses_for_approval_arrives_once_on_resume(
+        self, tmp_path: Path
+    ) -> None:
+        inbox = LocalPeerInbox(path=tmp_path / 'inbox.json')
+        network = InMemoryPeerNetwork()
+        sender = network.join(handle='api')
+        receiving = network.join(handle='client', inbox=inbox)
+        requests: list[list[ModelMessage]] = []
+        statuses: list[str] = []
+
+        async def stream(
+            messages: list[ModelMessage], info: AgentInfo
+        ) -> AsyncIterator[str | dict[int, DeltaToolCall]]:
+            requests.append(deepcopy(messages))
+            if len(messages) == 1:
+                target = (await sender.peers())[0]
+                statuses.append((await sender.send(target.id, 'hold the deploy', key='hold')).status)
+                yield {0: DeltaToolCall(name='deploy', json_args='{}', tool_call_id='call')}
+            else:
+                yield 'done'
+
+        agent = Agent(
+            FunctionModel(stream_function=stream),
+            output_type=[str, DeferredToolRequests],
+            capabilities=[Peers(network=receiving, inbox=inbox)],
+        )
+
+        @agent.tool_plain(requires_approval=True)
+        def deploy() -> str:
+            return 'deployed'
+
+        paused = await agent.run('deploy it')
+        assert statuses == ['delivered']
+        assert isinstance(paused.output, DeferredToolRequests)
+        assert not inbox.running
+
+        resumed = await agent.run(
+            message_history=paused.all_messages(),
+            deferred_tool_results=DeferredToolResults(approvals={'call': True}),
+        )
+        followup = await agent.run('anything else?', message_history=resumed.all_messages())
+
+        assert tool_results(resumed.new_messages()) == ['deployed']
+        assert [len(sent_peer_frames(request)) for request in requests] == [0, 1, 1]
+        assert [part.content for part in peer_parts(followup.all_messages())] == ['hold the deploy']
+        assert await inbox.pending() == []
+
     async def test_unacknowledged_message_is_redelivered_after_run_ends(self, tmp_path: Path) -> None:
         path = tmp_path / 'pending.json'
         inbox = LocalPeerInbox(path=path)
