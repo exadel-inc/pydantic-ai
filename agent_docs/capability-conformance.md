@@ -103,4 +103,14 @@ The engine-side rules (what crosses a durable boundary, workspace routing, workf
 
 ## Workspaces and sandboxes
 
-To be written. Planned scope: the workspace authority table is generated from `CASES` (every case that reads workspace files) rather than listed by hand, and every `WorkspaceBackend` class runs `WorkspaceBackendSuite`.
+**Requirements**
+
+- A capability that runs with a workspace reaches the host only through it: every file it reads or writes and every command it runs in the workspace goes through `ctx.workspace` (or the `WorkspaceBackend` the run selected), never `open`, `pathlib`, `os` or `subprocess` on the workspace's directory. Otherwise a sandboxed workspace isolates nothing: the capability reads and writes the host behind it.
+- A capability that must reach the host by design, such as one that imports model-written code into the agent's own process, says so in its docs and refuses a run whose workspace isn't local, rather than quietly bypassing a sandbox.
+
+**How it's tested**
+
+- `NO_HOST_ACCESS`: `test_a_capability_with_a_workspace_never_reaches_the_host` runs every case with `calls` (C0 makes that every capability that runs tools) with an audit hook as a tripwire. While the calls run (not while the case is built), it records each process launched (`subprocess.Popen`, `os.system`, `os.posix_spawn`, `os.exec`, `os.spawn`, `os.fork`) and each path in the run's directory opened, listed, created, removed, renamed or truncated, from a stack with no frame in `pydantic_ai.workspaces`, where the workspace backends live. A case whose calls run with no workspace has nothing to check, and can't be exempt.
+- An exemption names a host-reacher a reviewer can check. `CapabilityCreation` and `DynamicOutput` are exempt by design: they import the model's code from their host `directory` into the agent's process, and refuse a run whose workspace isn't a writable `LocalWorkspace`. A host-reacher that is a bug is exempt with a link to its issue. The browsers (`PlaywrightBrowser`, `CDPBrowser`) launch a host browser and have no `calls` yet, so the contract doesn't reach them yet: the change that gives them `calls` adds their exemption here, linked to its issue.
+
+Planned: the workspace authority table is generated from `CASES` (every case that reads workspace files) rather than listed by hand, and every `WorkspaceBackend` class runs `WorkspaceBackendSuite`.

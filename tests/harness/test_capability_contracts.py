@@ -10,10 +10,11 @@ suite until the exemption is removed. The durable contracts run under their engi
 from __future__ import annotations
 
 import inspect
+import os
 import re
 import sys
-from collections.abc import AsyncIterator, Callable, Sequence
-from contextlib import suppress
+from collections.abc import AsyncIterator, Callable, Generator, Sequence
+from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path
@@ -22,6 +23,7 @@ from typing import TypeVar, assert_never
 import anyio
 import pytest
 
+import pydantic_ai.workspaces
 from pydantic_ai import Agent, AgentRunResult, RunContext
 from pydantic_ai.capabilities import AbstractCapability, AgentCapability, LocalWorkspace, Toolset
 from pydantic_ai.capabilities.abstract import (
@@ -55,6 +57,7 @@ from ..capability_cases import (
     DECLARES_CALLS,
     DEFAULT_ID_MATCHES_COMBINE,
     FORWARDS_USAGE,
+    NO_HOST_ACCESS,
     PENDING_CALLS,
     RENAMED,
     SINK,
@@ -124,10 +127,12 @@ async def _run_calls(
     prefixed: bool = False,
     usage_limits: UsageLimits | None = None,
     authority: Authority | None = None,
+    watch: Callable[[Sequence[AbstractCapability[None]]], AbstractContextManager[object]] | None = None,
 ) -> AgentRunResult[str]:
     """A run that makes the case's calls one per response, against what its calls build in `directory`.
 
-    With `authority`, each capability is lowered to it with `with_authority`.
+    With `authority`, each capability is lowered to it with `with_authority`. With `watch`, the run, but not the
+    build, happens inside what `watch` returns for the capabilities it runs with.
     """
     if case.requires is not None:
         pytest.importorskip(case.requires)
@@ -139,9 +144,10 @@ async def _run_calls(
         capabilities = [capability.with_authority(authority) for capability in capabilities]
     model = OneCallPerResponse(case.calls.made, prefix=f'{_PREFIX}_' if prefixed else '').model
     # Streamed, so a tool that emits a capability event has a handler to deliver it to.
-    return await Agent(model, deps_type=type(None), capabilities=capabilities).run(
-        'go', event_stream_handler=drain_events, usage_limits=usage_limits
-    )
+    with watch(capabilities) if watch else nullcontext():
+        return await Agent(model, deps_type=type(None), capabilities=capabilities).run(
+            'go', event_stream_handler=drain_events, usage_limits=usage_limits
+        )
 
 
 def _unprefixed(content: object, names: dict[str, str]) -> object:
@@ -302,6 +308,126 @@ async def test_a_system_voice_leak_breaks_sink(tmp_path: Path, monkeypatch: pyte
     monkeypatch.setattr(sys.modules[__name__], '_run_calls', leaks)
     case = CapabilityCase(Anonymous('built only here'), calls=Calls((), build=lambda _: []))
     assert await _sink_breaks(case, tmp_path / 'run') == ["'LOWERED' from `plugin` at 'none' is in a system message"]
+
+
+_WORKSPACE_BACKENDS = os.path.dirname(pydantic_ai.workspaces.__file__) + os.sep
+"""Where the workspace backends live: host access from a frame in here is the workspace's own."""
+
+_LAUNCHES = frozenset({'subprocess.Popen', 'os.system', 'os.posix_spawn', 'os.exec', 'os.spawn', 'os.fork'})
+"""Audit events that start a process on the host."""
+
+_TOUCHES = frozenset(
+    {'open', 'os.listdir', 'os.scandir', 'os.mkdir', 'os.remove', 'os.rmdir', 'os.rename', 'os.truncate', 'os.utime'}
+)
+"""Audit events whose first argument is a host path they read or change."""
+
+_watched: list[tuple[str, str, list[str]]] = []
+"""While a run is inside `_tripwire`: the directory it watches, the directory a relative path is taken from, and
+what reached the host."""
+
+
+def _audit(event: str, args: tuple[object, ...]) -> None:
+    if not _watched:
+        return
+    directory, cwd, reached = _watched[-1]
+    if event in _LAUNCHES:
+        what = f'{event} {args[0]!r}' if args else event
+    elif event in _TOUCHES and args and isinstance(target := args[0], str | bytes):
+        # Not `os.path.abspath`, whose `os.getcwd` would block the event loop on every audited call.
+        path = os.path.normpath(os.path.join(cwd, os.fsdecode(target)))
+        if path != directory and not path.startswith(directory + os.sep):
+            return
+        what = f'{event} {path.replace(directory, "<dir>", 1)!r}'
+    else:
+        return
+    frame = sys._getframe(1)  # pyright: ignore[reportPrivateUsage]
+    while frame is not None:
+        if frame.f_code.co_filename.startswith(_WORKSPACE_BACKENDS):
+            return
+        frame = frame.f_back
+    reached.append(what)
+
+
+@cache
+def _install_audit_hook() -> None:
+    """An audit hook can't be removed, so the suite installs one, which watches only inside `_tripwire`."""
+    sys.addaudithook(_audit)
+
+
+@contextmanager
+def _tripwire(directory: Path, reached: list[str]) -> Generator[None]:
+    """Record in `reached` each process launched, and each path in `directory` touched, not by a workspace backend."""
+    _install_audit_hook()
+    _watched.append((os.path.realpath(directory), os.getcwd(), reached))
+    try:
+        yield
+    finally:
+        _watched.pop()
+
+
+def _supplies_workspace(capability: AbstractCapability[None]) -> bool:
+    return any(
+        type(leaf).get_workspace is not AbstractCapability.get_workspace for leaf in leaf_capabilities(capability)
+    )
+
+
+async def _host_breaks(case: CapabilityCase, directory: Path) -> list[str] | None:
+    """How `case`'s calls reach the host behind their workspace's back, or `None` when they run with no workspace."""
+    reached: list[str] = []
+    workspaces: list[AbstractCapability[None]] = []
+
+    @contextmanager
+    def watch(capabilities: Sequence[AbstractCapability[None]]) -> Generator[None]:
+        workspaces.extend(capability for capability in capabilities if _supplies_workspace(capability))
+        with _tripwire(directory, reached):
+            yield
+
+    await _run_calls(case, directory, watch=watch)
+    return sorted(set(reached)) if workspaces else None
+
+
+@pytest.mark.parametrize('name', _cases(NO_HOST_ACCESS, runs_calls=True))
+async def test_a_capability_with_a_workspace_never_reaches_the_host(
+    name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = CASES[name]
+    for key, value in case.env.items():
+        monkeypatch.setenv(key, value)
+    breaks = await _host_breaks(case, tmp_path / 'run')
+    if breaks is None:
+        _assert_not_exempt(NO_HOST_ACCESS, name, 'runs its calls with no workspace')
+        return
+    _assert_holds(NO_HOST_ACCESS, name, [f'it reaches the host itself: {", ".join(breaks)}'] if breaks else [])
+
+
+async def test_a_capability_that_reads_its_workspace_directory_itself_breaks_no_host_access(tmp_path: Path) -> None:
+    """A tool that opens the workspace's file and runs a command directly, rather than through `ctx.workspace`."""
+
+    async def peek(ctx: RunContext[None]) -> str:
+        directory = tmp_path / 'run'
+        content = await anyio.Path(directory / 'notes.txt').read_text()
+        await anyio.run_process(['true'], cwd=directory)
+        return content
+
+    def build(directory: Path) -> list[AbstractCapability[None]]:
+        (directory / 'notes.txt').write_text('notes')
+        return [Toolset(FunctionToolset[None]([peek])), LocalWorkspace[None](directory)]
+
+    case = CapabilityCase(Anonymous('built only here'), calls=Calls((('peek', {}),), build=build))
+    assert await _host_breaks(case, tmp_path / 'run') == ["open '<dir>/notes.txt'", "subprocess.Popen 'true'"]
+
+
+async def test_calls_through_the_workspace_do_not_break_no_host_access(tmp_path: Path) -> None:
+    async def peek(ctx: RunContext[None]) -> str:
+        await ctx.workspace.run(['true'])
+        return (await ctx.workspace.read_bytes('notes.txt')).decode()
+
+    def build(directory: Path) -> list[AbstractCapability[None]]:
+        (directory / 'notes.txt').write_text('notes')
+        return [Toolset(FunctionToolset[None]([peek])), LocalWorkspace[None](directory)]
+
+    case = CapabilityCase(Anonymous('built only here'), calls=Calls((('peek', {}),), build=build))
+    assert await _host_breaks(case, tmp_path / 'run') == []
 
 
 async def _usage_breaks(case: CapabilityCase, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
