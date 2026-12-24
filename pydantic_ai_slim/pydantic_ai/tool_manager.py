@@ -227,7 +227,12 @@ def _shape_mismatch(shape: Any, json_schema: bytes, payload: Literal['args', 'co
     object with properties (a union, say) isn't checked field by field. Cached per shape and serialized
     schema, as tools are collected on every step.
     """
-    declared = pydantic.TypeAdapter(shape).json_schema()
+    # Name the fields the shape validates: before pydantic 2.14, the schema names aliases
+    # even when the shape's config sets `validate_by_alias=False`.
+    config: pydantic.ConfigDict = (
+        getattr(shape, 'model_config', None) or getattr(shape, '__pydantic_config__', None) or {}
+    )
+    declared = pydantic.TypeAdapter(shape).json_schema(by_alias=config.get('validate_by_alias', True))
     schema: dict[str, Any] = pydantic_core.from_json(json_schema)
     if payload == 'content':
         schema = _resolve_top_level_ref(schema)
