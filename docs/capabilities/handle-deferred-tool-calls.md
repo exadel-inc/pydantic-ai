@@ -39,9 +39,9 @@ A handler that takes a token does one of two things:
 - **Answer in place**: return the answer as `DeferredToolResults`, as a terminal prompt, a bot, a judge model or a policy does.
 - **Hand the token on**: deliver the question and the token to where a person will see it and return `None`. That could be a Slack message with Approve and Deny buttons, an email with a link, or a row in a database table an admin UI lists. The answer comes back separately, through code you write elsewhere, such as the webhook behind the buttons, which resolves the token with it:
     - Without a durable engine, call [`resolve_external_event(token, answer)`][pydantic_ai.external_events.resolve_external_event] in the process the run is waiting in. To end the wait without an answer, call [`fail_external_event(token, reason)`][pydantic_ai.external_events.fail_external_event].
-    - On Temporal, the token names the workflow: send the answer with [`resolve_external_event(client, token, answer)`][pydantic_ai.durable_exec.temporal.resolve_external_event] from `pydantic_ai.durable_exec.temporal`, or end the wait with [`fail_external_event(client, token, reason)`][pydantic_ai.durable_exec.temporal.fail_external_event]. See [The same agent on Temporal](#the-same-agent-on-temporal).
-    - On DBOS, the token names the workflow too: send the answer with [`resolve_external_event(token, answer)`][pydantic_ai.durable_exec.dbos.resolve_external_event] from `pydantic_ai.durable_exec.dbos`, or end the wait with [`fail_external_event(token, reason)`][pydantic_ai.durable_exec.dbos.fail_external_event]. See [The same agent on DBOS](#the-same-agent-on-dbos).
-    - On Prefect, the token names the flow run: store the answer with [`resolve_external_event(token, answer)`][pydantic_ai.durable_exec.prefect.resolve_external_event] from `pydantic_ai.durable_exec.prefect`, or end the wait with [`fail_external_event(token, reason)`][pydantic_ai.durable_exec.prefect.fail_external_event]. See [Waiting for approvals and answers](../durable_execution/prefect.md#waiting-for-approvals-and-answers).
+    - On Temporal, the token names the workflow: send the answer with [`resolve_external_event(client, token, answer)`][pydantic_ai.durable_exec.temporal.resolve_external_event] from `pydantic_ai_harness.temporal`, or end the wait with [`fail_external_event(client, token, reason)`][pydantic_ai.durable_exec.temporal.fail_external_event]. See [The same agent on Temporal](#the-same-agent-on-temporal).
+    - On DBOS, the token names the workflow too: send the answer with [`resolve_external_event(token, answer)`][pydantic_ai.durable_exec.dbos.resolve_external_event] from `pydantic_ai_harness.dbos`, or end the wait with [`fail_external_event(token, reason)`][pydantic_ai.durable_exec.dbos.fail_external_event]. See [The same agent on DBOS](#the-same-agent-on-dbos).
+    - On Prefect, the token names the flow run: store the answer with [`resolve_external_event(token, answer)`][pydantic_ai.durable_exec.prefect.resolve_external_event] from `pydantic_ai_harness.prefect`, or end the wait with [`fail_external_event(token, reason)`][pydantic_ai.durable_exec.prefect.fail_external_event]. See [Waiting for approvals and answers](../durable_execution/prefect.md#waiting-for-approvals-and-answers).
     - On AWS Lambda durable functions, the token is a callback ID: send the answer with `SendDurableExecutionCallbackSuccess`, or end the wait with `SendDurableExecutionCallbackFailure`. See [Approvals](../harness/aws-lambda.md#approvals).
 
 The handler can be sync or async; a sync function runs in a worker thread, like a sync tool. An answer it returns goes through its JSON form, as a resolved answer does, so the run sees the same value either way. In a durable run, the handler runs once, inside a durable unit that records its answer and isn't run again on replay. The engine can retry it when it fails, so make it return quickly and keep it idempotent, for example by keying the message or database row on the token. Anything that can take a while, such as a person, should answer through the token.
@@ -214,16 +214,16 @@ Run outside a durable handler, for example in local development, the same agent 
 
 ## The same agent on Temporal
 
-Under Temporal, add [`TemporalDurability`](../durable_execution/temporal.md) and run the agent from a workflow. The workflow records the answer and waits without holding a worker, for as long as the timeout allows. The token names the workflow, and the approval endpoint resolves it by signalling the workflow with [`resolve_external_event`][pydantic_ai.durable_exec.temporal.resolve_external_event] from `pydantic_ai.durable_exec.temporal`, which takes a Temporal client. The workflow declares no signal for it:
+Under Temporal, add [`TemporalDurability`](../durable_execution/temporal.md) and run the agent from a workflow. The workflow records the answer and waits without holding a worker, for as long as the timeout allows. The token names the workflow, and the approval endpoint resolves it by signalling the workflow with [`resolve_external_event`][pydantic_ai.durable_exec.temporal.resolve_external_event] from `pydantic_ai_harness.temporal`, which takes a Temporal client. The workflow declares no signal for it:
 
 ```python {title="support_agent.py"}
 from datetime import timedelta
 
+from pydantic_ai_harness.temporal import TemporalDurability, resolve_external_event
 from temporalio.client import Client
 
 from pydantic_ai import Agent, DeferredToolRequests, RunContext
 from pydantic_ai.capabilities import HandleDeferredToolCalls
-from pydantic_ai.durable_exec.temporal import TemporalDurability, resolve_external_event
 
 
 async def ask(ctx: RunContext, requests: DeferredToolRequests, token: str) -> None:
@@ -341,16 +341,16 @@ Currently the events are emitted by the default in-process wait, in a run or a [
 
 ## The same agent on DBOS
 
-Under DBOS, add [`DBOSDurability`](../durable_execution/dbos.md) and run the agent from a workflow. The workflow records the answer and waits for a DBOS message, for as long as the timeout allows, and a recovered workflow keeps waiting without asking again. The token names the workflow, and the approval endpoint resolves it by sending the workflow a message with [`resolve_external_event`][pydantic_ai.durable_exec.dbos.resolve_external_event] from `pydantic_ai.durable_exec.dbos`:
+Under DBOS, add [`DBOSDurability`](../durable_execution/dbos.md) and run the agent from a workflow. The workflow records the answer and waits for a DBOS message, for as long as the timeout allows, and a recovered workflow keeps waiting without asking again. The token names the workflow, and the approval endpoint resolves it by sending the workflow a message with [`resolve_external_event`][pydantic_ai.durable_exec.dbos.resolve_external_event] from `pydantic_ai_harness.dbos`:
 
 ```python {title="support_agent.py"}
 from datetime import timedelta
 
 from dbos import DBOS
+from pydantic_ai_harness.dbos import DBOSDurability, resolve_external_event
 
 from pydantic_ai import Agent, DeferredToolRequests, RunContext
 from pydantic_ai.capabilities import HandleDeferredToolCalls
-from pydantic_ai.durable_exec.dbos import DBOSDurability, resolve_external_event
 
 
 async def ask(ctx: RunContext, requests: DeferredToolRequests, token: str) -> None:
@@ -392,11 +392,11 @@ How a handler that takes a token waits depends on where the run executes. A hand
 | Where the run executes | How it waits |
 |---|---|
 | A plain process | In the process; resolve the token with `resolve_external_event` |
-| [Temporal](../durable_execution/temporal.md#waiting-for-approvals-and-answers) | A workflow condition; resolve the token with `resolve_external_event` from `pydantic_ai.durable_exec.temporal`, which signals the workflow |
-| [DBOS](../durable_execution/dbos.md#waiting-for-approvals-and-answers) | A DBOS message the workflow receives; resolve the token with `resolve_external_event` from `pydantic_ai.durable_exec.dbos`, which sends it |
+| [Temporal](../durable_execution/temporal.md#waiting-for-approvals-and-answers) | A workflow condition; resolve the token with `resolve_external_event` from `pydantic_ai_harness.temporal`, which signals the workflow |
+| [DBOS](../durable_execution/dbos.md#waiting-for-approvals-and-answers) | A DBOS message the workflow receives; resolve the token with `resolve_external_event` from `pydantic_ai_harness.dbos`, which sends it |
 | [AWS Lambda durable functions](../harness/aws-lambda.md#approvals) | A Lambda callback; resolve it with `SendDurableExecutionCallbackSuccess` |
 | [Absurd](../harness/absurd.md#waiting-for-approvals-and-answers) | An Absurd event; resolve the token with `resolve_external_event` from `pydantic_ai_harness.absurd`, which emits it |
-| [Prefect](../durable_execution/prefect.md#waiting-for-approvals-and-answers) | Polling the Prefect API in the flow's process; resolve the token with `resolve_external_event` from `pydantic_ai.durable_exec.prefect`, which stores it as a flow run input |
+| [Prefect](../durable_execution/prefect.md#waiting-for-approvals-and-answers) | Polling the Prefect API in the flow's process; resolve the token with `resolve_external_event` from `pydantic_ai_harness.prefect`, which stores it as a flow run input |
 | Other durable engines | Not supported yet: the engine refuses the wait, so a call that needs an answer fails the run with a `UserError`. Use a handler without a token, or end the run with `DeferredToolRequests` output instead |
 
 The engine refuses rather than waiting in process because the wait has to be recorded. When the engine replays the run, for example after a worker restart, an unrecorded handler would run again: the person would be asked a second time and could answer differently than the answer the run already acted on. The replay would then diverge from the engine's recorded history (on an engine that replays a journal of steps, for example, steps recorded after the wait would no longer match). And when the process restarts, the wait and any answer sent to it would be lost.

@@ -750,7 +750,7 @@ alongside `CodeMode`:
 
 ```python
 from pydantic_ai import Agent
-from pydantic_ai.durable_exec.temporal import TemporalDurability
+from pydantic_ai_harness.temporal import TemporalDurability
 from pydantic_ai_harness import CodeMode
 
 agent = Agent(
