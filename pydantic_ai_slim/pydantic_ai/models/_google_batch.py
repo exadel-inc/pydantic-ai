@@ -17,7 +17,7 @@ import sys
 from collections import OrderedDict
 from collections.abc import Sequence
 from contextlib import suppress
-from typing import Any, NotRequired, cast
+from typing import TYPE_CHECKING, Any, NotRequired, cast
 
 import httpx2
 from google.genai import Client, errors
@@ -42,6 +42,7 @@ from pydantic import TypeAdapter
 from pydantic_core import to_json
 from typing_extensions import TypedDict
 
+from .._http import legacy_httpx
 from .._utils import is_str_dict, now_utc
 from ..exceptions import UserError
 from ..messages import ModelResponse
@@ -70,6 +71,24 @@ MAX_BATCH_BYTES = 2_000_000_000
 
 MAX_BATCH_REQUESTS = sys.maxsize
 """The Gemini API limits a batch by the size of its input file, `MAX_BATCH_BYTES`, rather than its number of requests."""
+
+# A deprecated legacy `httpx.AsyncClient` raises its own exceptions, which `google.genai` lets through unwrapped too.
+# Without legacy `httpx` no error is one of its classes, so the `httpx2` ones, caught anyway, stand in.
+# TODO(v3): drop these, along with legacy `httpx.AsyncClient` support.
+if TYPE_CHECKING:
+    from httpx import HTTPStatusError as _LegacyHTTPStatusError, TransportError as _LegacyTransportError
+else:
+    _LegacyHTTPStatusError = legacy_httpx.HTTPStatusError if legacy_httpx is not None else httpx2.HTTPStatusError
+    _LegacyTransportError = legacy_httpx.TransportError if legacy_httpx is not None else httpx2.TransportError
+
+_CLEANUP_ERRORS = (
+    errors.APIError,
+    httpx2.TransportError,
+    httpx2.HTTPStatusError,
+    _LegacyTransportError,
+    _LegacyHTTPStatusError,
+)
+"""What a best-effort `files.delete` may raise: `google.genai` lets transport errors and statuses through unwrapped."""
 
 _STATUSES: dict[JobState, BatchStatus] = {
     JobState.JOB_STATE_UNSPECIFIED: 'in_progress',
@@ -199,12 +218,12 @@ async def batch_create(model: GoogleModel, requests: Sequence[EncodedBatchReques
             src=file.name,
             config=CreateBatchJobConfigDict(display_name='pydantic-ai-batch', http_options=no_retries),
         )
-    except (errors.ClientError, httpx2.HTTPStatusError) as error:
+    except (errors.ClientError, httpx2.HTTPStatusError, _LegacyHTTPStatusError) as error:
         # Google refused to create the job, so nothing reads the file, which would otherwise count against the
         # project's file storage until it expires. After a server error or no response, the job may have been created,
         # so the file is left for it. A retrying transport raises the status it gave up on as `HTTPStatusError`.
         if isinstance(error, errors.ClientError) or 400 <= error.response.status_code < 500:
-            with suppress(errors.APIError, httpx2.TransportError, httpx2.HTTPStatusError):
+            with suppress(*_CLEANUP_ERRORS):
                 await client.aio.files.delete(name=file.name, config={'http_options': http_options})
         raise
     assert job.name is not None
@@ -234,7 +253,7 @@ async def batch_results(model: GoogleModel, batch: Batch) -> list[BatchResult]:
     ):
         # The job has ended, so its input file isn't needed again; it would otherwise count against the project's
         # file storage until it expires. The handle's `input_file` isn't trusted: see `_UPLOADED_INPUT_FILES`.
-        with suppress(errors.APIError, httpx2.TransportError, httpx2.HTTPStatusError):
+        with suppress(*_CLEANUP_ERRORS):
             await client.aio.files.delete(name=input_file, config={'http_options': http_options})
     if job.dest is None or job.dest.file_name is None:
         # A job that expired, or was canceled or failed before it ran a request, writes no results. The job doesn't

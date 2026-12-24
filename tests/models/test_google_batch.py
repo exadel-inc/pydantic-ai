@@ -15,6 +15,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import httpx
 import httpx2
 import pytest
 from inline_snapshot import snapshot
@@ -32,6 +33,7 @@ from pydantic_ai.exceptions import (
     ModelRequestRejectedError,
     ModelServerError,
     ModelUnavailableError,
+    PydanticAIDeprecationWarning,
     UserError,
 )
 from pydantic_ai.models import ModelRequestParameters
@@ -721,6 +723,58 @@ async def test_gemini_batch_results_survive_failing_to_delete_the_input_file(
     batch = await model.batch_status(await model.batch_create([await model.batch_encode(_request('ok'))]))
     [result] = await model.batch_results(batch)
     assert result.status == 'succeeded'
+
+
+@pytest.mark.parametrize('delete_error', ['status', 'transport'])
+async def test_gemini_batch_input_file_cleanup_with_a_legacy_httpx_client(
+    allow_model_requests: None, delete_error: str
+) -> None:
+    """A deprecated legacy `httpx.AsyncClient` raises its own errors, which `google.genai` lets through unwrapped.
+
+    A refusal a retrying transport gave up on still deletes the job's input file, and a failed delete still neither
+    replaces the refusal nor fails collecting the results.
+
+    Not a VCR test: the transport raises the errors itself, so there is no response to record.
+    """
+    requests: list[str] = []
+    refuse = True
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        requests.append(f'{request.method} {path}')
+        if path.startswith('/upload/'):
+            return httpx.Response(200, headers={'x-goog-upload-url': 'https://generativelanguage.googleapis.com/up'})
+        if path == '/up':
+            return httpx.Response(200, headers={'x-goog-upload-status': 'final'}, json={'file': {'name': 'files/in'}})
+        if request.method == 'DELETE':
+            if delete_error == 'status':
+                raise httpx.HTTPStatusError('Server error 503', request=request, response=httpx.Response(503))
+            raise httpx.ConnectError('Connection refused', request=request)
+        if path.endswith(':batchGenerateContent') and refuse:
+            response = httpx.Response(429, json={'error': {'code': 429, 'status': 'RESOURCE_EXHAUSTED'}})
+            raise httpx.HTTPStatusError('Client error 429', request=request, response=response)
+        if path.endswith(':download'):
+            return httpx.Response(200, content=json.dumps({'key': 'item', 'response': _OK_RESPONSE}).encode())
+        state = 'BATCH_STATE_PENDING' if path.endswith(':batchGenerateContent') else 'BATCH_STATE_SUCCEEDED'
+        metadata = {'name': 'batches/1', 'state': state, 'output': {'responsesFile': 'files/out'}}
+        return httpx.Response(200, json={'name': 'batches/1', 'metadata': metadata})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle), timeout=30) as http_client:
+        with pytest.warns(PydanticAIDeprecationWarning, match='`httpx.AsyncClient` support'):
+            provider = GoogleProvider(api_key='test-key', http_client=http_client)
+        model = GoogleModel('gemini-2.5-flash-lite', provider=provider)
+        encoded = [await model.batch_encode(_request())]
+
+        with pytest.raises(httpx.HTTPStatusError) as exc_info:
+            await model.batch_create(encoded)
+        assert exc_info.value.response.status_code == 429
+        assert requests[-1].startswith('DELETE ')
+
+        refuse = False
+        batch = await model.batch_status(await model.batch_create(encoded))
+        [result] = await model.batch_results(batch)
+        assert result.status == 'succeeded'
+        assert requests[-2].startswith('DELETE ')
 
 
 async def test_gemini_batch_caller_built_client_api_version(allow_model_requests: None) -> None:

@@ -4,7 +4,7 @@ from __future__ import annotations as _annotations
 
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx2
 from openai import (
@@ -20,6 +20,7 @@ from openai.types import responses
 from pydantic import BaseModel, ValidationError
 
 from ... import ModelAPIError, ModelHTTPError, _model_errors, _utils
+from ..._http import legacy_httpx
 from ..._utils import is_str_dict as _is_str_dict
 from ...exceptions import ModelConnectionError, ModelContextWindowExceededError, ModelRequestRejectedError
 from ...messages import ModelResponse
@@ -27,6 +28,18 @@ from .. import (
     _suggest_known_model_id_from_provider_error,  # pyright: ignore[reportPrivateUsage]
 )
 from .._transport_errors import transport_error_message
+
+# A deprecated legacy `httpx.AsyncClient` raises its own `HTTPStatusError` for a status a retrying transport gave up on,
+# which `openai` lets through unwrapped like the `httpx2` one; it wraps transport errors of both in `APIConnectionError`.
+# Without legacy `httpx` no error is one of its classes, so the `httpx2` one, listed anyway, stands in.
+# TODO(v3): drop the legacy class, along with legacy `httpx.AsyncClient` support.
+if TYPE_CHECKING:
+    from httpx import HTTPStatusError as _LegacyHTTPStatusError
+else:
+    _LegacyHTTPStatusError = legacy_httpx.HTTPStatusError if legacy_httpx is not None else httpx2.HTTPStatusError
+
+TRANSPORT_STATUS_ERRORS = (httpx2.HTTPStatusError, _LegacyHTTPStatusError)
+"""The errors for a status a retrying transport gave up on, which `openai` lets through unwrapped."""
 
 
 @contextmanager
