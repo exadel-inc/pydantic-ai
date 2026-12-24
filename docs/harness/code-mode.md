@@ -234,6 +234,7 @@ Other limits:
 - **Suspensions**: `max_suspensions` (default 1,000 per session) caps how often code pauses for the host, counting tool calls, OS callbacks, and other host interactions, so it isn't a tool-call count. Once it's exhausted, host interactions fail and `run_code` lists the calls already started. Restarting discards REPL state, and calling those tools again repeats their side effects, so check partial results first; nothing restarts or replays automatically.
 - **Nested tool calls**: `max_tool_calls` (default 100) caps nested calls per `run_code` call. A call past it fails at its call site in the sandbox, and the model retry lists the calls already started and whether each finished (a tool can apply a change before it stops).
 - **Run limit**: nested calls, plus the `run_code` call making them, count toward the run's [`tool_calls_limit`](../agent.md#usage-limits). A call that would exceed it ends the run with [`UsageLimitExceeded`][pydantic_ai.exceptions.UsageLimitExceeded], even if the snippet catches it.
+- **Retries**: `max_retries` (default 3) counts model steps with a failed `run_code` call, not failed calls: a response whose parallel `run_code` calls all fail spends one retry, and a step in which every `run_code` call succeeds resets the count. To stop a model that repeats the same failing snippet, add [`DetectLoops`](detect-loops.md#loops-within-a-response), which reports identical calls in one response (`repeated_parallel_call`) and across steps.
 
 To override the limits:
 
