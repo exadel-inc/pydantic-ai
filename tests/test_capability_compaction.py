@@ -2845,11 +2845,11 @@ async def test_request_scoped_prompts_keep_their_meaning_through_compaction():
 
 
 async def test_substitutes_are_sent_when_anything_they_stand_for_is_kept():
-    """Messages standing in for several others together are sent, and their originals committed, if any is kept."""
+    """Messages standing in for a different number of others are sent, and their originals committed, if any is kept."""
 
     async def rewrite(ctx: RunContext[Any], request_context: ModelRequestContext) -> ModelRequestContext:
         messages = request_context.messages
-        request_context.messages = [*messages[:2], *map(shouted, messages[2:4]), *messages[4:]]
+        request_context.messages = [messages[0], *map(shouted, messages[1:3]), *messages[4:]]
         return request_context
 
     seen: list[list[ModelMessage]] = []
@@ -2865,12 +2865,33 @@ async def test_substitutes_are_sent_when_anything_they_stand_for_is_kept():
 
     # The handler kept the last two messages it was given: the second substitute, and the request.
     [request] = summarize.calls
-    assert texts(request.messages) == ['first', 'a', 'SECOND', 'B', 'third']
-    # Both substitutes are sent, as one of them was kept, and both originals are committed.
-    assert texts(seen[0]) == ['summarize for function:respond:', 'SECOND', 'B', 'third']
-    assert texts(result.all_messages()) == ['summarize for function:respond:', 'second', 'b', 'third', 'done']
+    assert texts(request.messages) == ['first', 'A', 'SECOND', 'third']
+    # Both substitutes are sent, as one of them was kept, and all three originals are committed.
+    assert texts(seen[0]) == ['summarize for function:respond:', 'A', 'SECOND', 'third']
+    assert texts(result.all_messages()) == ['summarize for function:respond:', 'a', 'second', 'b', 'third', 'done']
     [record] = result.compactions
-    assert (record.kept_from, record.summarized) == (1, history[:2])
+    assert (record.kept_from, record.summarized) == (1, history[:1])
+
+
+async def test_as_many_substitutes_as_originals_each_stand_for_their_own():
+    """A hook copying every part of consecutive messages, like a PII scrub, has each copy committed as its original."""
+
+    def scrub(messages: list[ModelMessage]) -> list[ModelMessage]:
+        return [*map(shouted, messages[:2]), *messages[2:]]
+
+    seen: list[list[ModelMessage]] = []
+    agent = Agent(no_files(seen), capabilities=[Rewrite(scrub), Returns(_summary_keeping(2))])
+    history: list[ModelMessage] = [
+        ModelRequest(parts=[UserPromptPart('first')]),
+        ModelResponse(parts=[TextPart('a')]),
+        ModelRequest(parts=[UserPromptPart('second')]),
+    ]
+    result = await agent.run('third', message_history=history)
+
+    assert texts(seen[0]) == ['FIRST', 'A', 'summary', 'third']
+    committed = result.all_messages()
+    assert texts(committed) == ['first', 'a', 'summary', 'third', 'done']
+    assert committed[:2] == history[:2]
 
 
 @dataclass

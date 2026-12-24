@@ -146,6 +146,11 @@ def _shown_parts(original: Sequence[T], copy: Sequence[T]) -> list[T] | None:
     return parts
 
 
+def _pairs(substitutes: Sequence[ModelMessage], item: _Aligned) -> bool:
+    """Whether `substitutes` stand in for the originals of `item` one for one, by position."""
+    return len({id(substitute) for substitute in substitutes}) == len(substitutes) == item.end - item.start
+
+
 @dataclass
 class CompactionView:
     """A request's view of the history, split into what a compaction is made from and what only this request has."""
@@ -188,15 +193,18 @@ class CompactionView:
             if item.kind == 'same':
                 messages.append(history[item.start])
                 origins.append((item.start, item.end))
-            elif item.kind == 'copy' or (run_end - index == 1 and item.end - item.start == 1):
-                original = history[item.start]
-                version = _without_insertions(original, view[index])
-                messages.append(version)
-                origins.append((item.start, item.end))
-                persistent[id(version)] = original
-                sent[id(version)] = view[index]
+            elif item.kind == 'copy' or _pairs(view[index:run_end], item):
+                # A copy, or a run of as many distinct substitutes as originals, each standing in for its own.
+                for offset, substitute in enumerate(view[index:run_end]):
+                    original = history[item.start + offset]
+                    version = _without_insertions(original, substitute)
+                    messages.append(version)
+                    origins.append((item.start + offset, item.start + offset + 1))
+                    persistent[id(version)] = original
+                    sent[id(version)] = substitute
             else:
-                # Several messages standing in for several others can't be told apart, so they're one substitution.
+                # Messages standing in for a different number of others can't be told apart, so they're one
+                # substitution.
                 for substitute in view[index:run_end]:
                     messages.append(substitute)
                     origins.append((item.start, item.end))
