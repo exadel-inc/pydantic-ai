@@ -5,7 +5,7 @@ from contextlib import AsyncExitStack
 from dataclasses import dataclass, field, replace
 from typing import Any, Self
 
-from .._run_context import AgentDepsT, RunContext
+from .._run_context import AgentDepsT, RunContext, swap_current_run_context
 from .._utils import gather
 from ..exceptions import UserError
 from ..messages import InstructionPart
@@ -52,8 +52,19 @@ class CombinedToolset(AbstractToolset[AgentDepsT]):
 
     async def __aenter__(self) -> Self:
         async with AsyncExitStack() as exit_stack:
-            for toolset in self.toolsets:
-                await exit_stack.enter_async_context(toolset)
+
+            async def enter(toolset: AbstractToolset[AgentDepsT]) -> None:
+                await toolset.__aenter__()
+                exit_stack.push_async_exit(toolset)
+                if concurrent:
+                    # A client that remembers the task that entered it (like FastMCP's) keeps this finished
+                    # task, and with it its context, after being exited from another task: don't let it pin the run.
+                    swap_current_run_context(None)
+
+            # Entered concurrently and exited here, so each toolset is exited by the task that exits this one.
+            # If one fails to enter, the others are cancelled and those already entered are exited.
+            concurrent = len(self.toolsets) > 1
+            await gather(*(enter(toolset) for toolset in self.toolsets))
             self._exit_stack = exit_stack.pop_all()
         return self
 

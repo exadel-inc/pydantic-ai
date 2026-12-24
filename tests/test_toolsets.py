@@ -783,6 +783,37 @@ async def test_context_manager():
                 assert server2.is_running
 
 
+async def test_combined_toolset_enters_toolsets_concurrently():
+    """Each toolset waits in `__aenter__` until the other has started entering, which entering them in turn never sees.
+
+    They are still exited by the task that exits the combined toolset, which a toolset entering per step (`DynamicToolset`) relies on.
+    """
+    task_id = anyio.get_current_task().id
+    events = [anyio.Event(), anyio.Event()]
+    log: list[str] = []
+
+    class AwaitingToolset(FunctionToolset[None]):
+        def __init__(self, index: int):
+            super().__init__()
+            self.index = index
+
+        async def __aenter__(self) -> Self:
+            events[self.index].set()
+            await events[1 - self.index].wait()
+            log.append(f'enter {self.index}')
+            return self
+
+        async def __aexit__(self, *args: Any) -> bool | None:
+            assert anyio.get_current_task().id == task_id
+            log.append(f'exit {self.index}')
+
+    with anyio.fail_after(READINESS_WAIT_TIMEOUT):
+        async with CombinedToolset([AwaitingToolset(0), AwaitingToolset(1)]):
+            assert sorted(log) == ['enter 0', 'enter 1']
+
+    assert sorted(log) == ['enter 0', 'enter 1', 'exit 0', 'exit 1']
+
+
 class InitializationError(Exception):
     pass
 
