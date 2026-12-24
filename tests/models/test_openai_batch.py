@@ -15,6 +15,7 @@ from decimal import Decimal
 from typing import Any
 from unittest.mock import Mock
 
+import httpx
 import pytest
 from inline_snapshot import snapshot
 
@@ -960,6 +961,54 @@ async def test_completed_batch_deletes_its_input_file(
     [result] = await model.batch_results(await model.batch_status(batch))
     assert result.status == 'succeeded'
     assert api.requests[-1] == ('DELETE', '/files/file-input')
+
+
+async def test_batch_input_file_cleanup_with_a_legacy_httpx_client(allow_model_requests: None) -> None:
+    """A deprecated legacy `httpx.AsyncClient` raises its own `HTTPStatusError`, which `openai` lets through unwrapped.
+
+    A refusal a retrying transport gave up on still deletes the batch's input file, and a failed delete still neither
+    replaces the refusal nor fails collecting the results.
+
+    Not a VCR test: the transport raises `HTTPStatusError` itself, so there is no response to record.
+    """
+    requests: list[tuple[str, str]] = []
+    batch = _batch_json('validating')
+    refuse = True
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        path = request.url.path.removeprefix('/v1')
+        requests.append((request.method, path))
+        if request.method == 'DELETE':
+            raise httpx.HTTPStatusError('Server error', request=request, response=httpx.Response(503))
+        if path == '/files':
+            file = {'id': 'file-input', 'object': 'file', 'bytes': 1, 'created_at': 0, 'filename': 'batch.jsonl'}
+            return httpx.Response(200, json={**file, 'purpose': 'batch'})
+        if path == '/batches' and refuse:
+            response = httpx.Response(400, json={'error': {'message': 'Refused', 'type': 'invalid_request_error'}})
+            raise httpx.HTTPStatusError('Client error', request=request, response=response)
+        if path == '/files/file-output/content':
+            return httpx.Response(200, content=_line('ok', {'status_code': 200, 'body': _RESPONSE_BODY}))
+        return httpx.Response(200, json=batch)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as http_client:
+        model = OpenAIResponsesModel(
+            'gpt-4.1-nano',
+            # `openai` still takes a legacy client at runtime, though it's typed to take only an `httpx2` one.
+            provider=OpenAIProvider(openai_client=AsyncOpenAI(api_key='k', http_client=http_client)),  # pyright: ignore[reportArgumentType]
+        )
+        encoded = [await model.batch_encode(_request('ok'))]
+
+        with pytest.raises(httpx.HTTPStatusError) as exc_info:
+            await model.batch_create(encoded)
+        assert exc_info.value.response.status_code == 400
+        assert requests[-1] == ('DELETE', '/files/file-input')
+
+        refuse = False
+        created = await model.batch_create(encoded)
+        batch = _batch_json('completed', output_file_id='file-output')
+        [result] = await model.batch_results(await model.batch_status(created))
+        assert result.status == 'succeeded'
+        assert requests[-1] == ('DELETE', '/files/file-input')
 
 
 async def test_batch_results_only_delete_the_input_file_this_process_uploaded(allow_model_requests: None) -> None:
