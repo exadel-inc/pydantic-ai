@@ -170,6 +170,11 @@ def _build_ctx_and_req(
     return run_ctx, req_ctx
 
 
+@dataclasses.dataclass
+class _Count:
+    n: int
+
+
 class TestInputGuardrail:
     """Integration tests for the `InputGuardrail` capability driven through `Agent.run`."""
 
@@ -352,6 +357,75 @@ class TestInputGuardrail:
             capabilities=[InputGuardrail(guard=lambda _: GuardrailResult.block())],
         )
         assert (await agent.run('hello')).output == 'Request blocked by input guardrail.'
+
+    @pytest.mark.parametrize('parallel', [False, True])
+    async def test_block_with_structured_output_raises_without_sending_the_prompt_again(self, parallel: bool):
+        """A refusal the output type rejects ends the run, rather than retrying with the blocked prompt."""
+        sent: list[list[ModelMessage]] = []
+
+        def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            sent.append(messages)
+            return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {'n': 1})])
+
+        agent = Agent(
+            FunctionModel(model),
+            output_type=_Count,
+            capabilities=[InputGuardrail(guard=lambda _: GuardrailResult.block('nope'), parallel=parallel)],
+        )
+
+        with pytest.raises(InputBlocked, match='nope'):
+            await agent.run('SECRET prompt')
+        # A parallel guard may race the first model call by design, but no retry with the blocked prompt follows.
+        assert all(len(messages) == 1 for messages in sent)
+        if not parallel:
+            assert sent == []
+
+    async def test_block_rejected_by_an_output_validator_raises(self):
+        agent = Agent(
+            TestModel(custom_output_text='would be model output'),
+            capabilities=[InputGuardrail(guard=lambda _: GuardrailResult.block('nope'))],
+        )
+
+        @agent.output_validator
+        def reject(output: str) -> str:
+            raise ModelRetry('not good enough')
+
+        with pytest.raises(InputBlocked, match='nope'):
+            await agent.run('hello')
+
+    async def test_output_rejections_retry_when_nothing_was_blocked(self):
+        calls: list[int] = []
+
+        def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            calls.append(1)
+            args = {'n': 'x'} if len(calls) == 1 else {'n': len(calls)}
+            return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, args)])
+
+        agent = Agent(
+            FunctionModel(model),
+            output_type=_Count,
+            retries={'output': 2},
+            capabilities=[InputGuardrail(guard=lambda _: True)],
+        )
+
+        @agent.output_validator
+        def at_least_three(output: _Count) -> _Count:
+            if output.n < 3:
+                raise ModelRetry('too small')
+            return output
+
+        assert (await agent.run('hello')).output == _Count(n=3)
+
+    async def test_streamed_block_with_structured_output_raises(self):
+        agent = Agent(
+            TestModel(),
+            output_type=_Count,
+            capabilities=[InputGuardrail(guard=lambda _: GuardrailResult.block('nope'))],
+        )
+
+        with pytest.raises(InputBlocked, match='nope'):
+            async with agent.run_stream('SECRET prompt') as result:
+                await result.get_output()
 
     async def test_async_guard_awaited(self):
         async def guard(prompt: str) -> bool:
