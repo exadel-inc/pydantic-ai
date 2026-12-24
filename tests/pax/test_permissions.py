@@ -655,6 +655,18 @@ async def test_a_reviewer_that_says_safe_still_asks(tmp_path: Path, config_home:
         'pydantic-ai-pax config reset model',
         'uvx pydantic-clai2 plugins add x',
         'git config core.hooksPath /tmp/hooks',
+        'git -C sub config --local core.hooksPath /tmp/hooks',
+        'git config --unset core.hooksPath',
+        'git config --add core.hooksPath /tmp/hooks',
+        'git config --edit',
+        'git config set core.hooksPath /tmp/hooks',
+        'git config --get user.email; git config core.hooksPath /tmp/hooks',
+        'git config --get user.email > out.txt',
+        'git config --type=path core.hooksPath',
+        'git config core.hooksPath "$HOOKS"',
+        'git config --get-all --file',
+        'git config',
+        'git add config',
         'git -c alias.cfg=config cfg core.hooksPath hooks',
         "git -c 'alias.cfg=!git config core.hooksPath hooks' cfg",
         'git --config-env=alias.cfg=CMD cfg core.hooksPath hooks',
@@ -701,6 +713,24 @@ async def test_reads_and_other_writes_run(tmp_path: Path, config_home: Path) -> 
     assert person.asked == []
     assert RAN == ['cat .pax/settings.json', 'pax config show', 'cp notes.md ~']
     assert (tmp_path / 'notes.md').read_text() == '{}'
+
+
+async def test_auto_runs_git_config_reads(tmp_path: Path, config_home: Path) -> None:
+    """Only a `git config` that can write asks: one that reads runs like other read-only commands."""
+    commands = [
+        'git config --get user.email',
+        'git config -l',
+        'git config --global --get-regexp alias',
+        'git config user.email',
+        'git -C sub config --list --show-origin',
+        'git config -f .gitmodules --get-all submodule.x.url',
+        'git config --file=.gitmodules -l',
+        'git config get --all user.email',
+        'git config list',
+    ]
+    person = await run(tmp_path, *(('run_command', {'command': command}) for command in commands))
+    assert person.asked == []
+    assert RAN == commands
 
 
 async def test_full_lets_a_change_to_paxs_settings_run(tmp_path: Path, config_home: Path) -> None:
