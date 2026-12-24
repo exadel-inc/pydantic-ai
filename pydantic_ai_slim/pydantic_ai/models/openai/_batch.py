@@ -339,8 +339,22 @@ def batch_group(model: OpenAIResponsesModel) -> str:
     client = batch_client(model)
     group: _Group = {
         'endpoint': hashlib.sha256(str(client.base_url).encode()).hexdigest(),
-        # The client sends its API key's header under its default headers, which can replace it.
-        'credential': credential_hash([client.auth_headers, client.default_headers], client.default_query),
+        # The client's default headers, which can replace its API key's header, as `client.default_headers` merges
+        # them but without the platform headers the hash drops: on a client that hasn't sent a request, reading them
+        # runs `uname -p` on the event loop.
+        'credential': credential_hash(
+            [
+                client.auth_headers,
+                {
+                    'Accept': 'application/json',
+                    'Content-Type': 'application/json',
+                    'OpenAI-Organization': client.organization if client.organization is not None else Omit(),
+                    'OpenAI-Project': client.project if client.project is not None else Omit(),
+                },
+                client._custom_headers,  # pyright: ignore[reportPrivateUsage]
+            ],
+            client.default_query,
+        ),
         # An OpenAI batch runs one model.
         'model': model.model_name,
     }
