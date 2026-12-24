@@ -56,6 +56,7 @@ from pydantic_ai_pax.config.settings_store import SettingsStore
 from pydantic_ai_pax.plugins import JsonValue, PluginHost, SessionCatalog, Transcript, collect
 from pydantic_ai_pax.runtime.session import Session, SessionStepStore, step_store
 from pydantic_ai_pax.runtime.sessions import Sessions
+from tests._timeouts import READINESS_WAIT_TIMEOUT
 from tests.function_model_prefix import COMPACTION_REWRITES_HISTORY
 
 
@@ -685,8 +686,52 @@ async def test_falls_back_to_saved_sessions_for_missing_or_incomplete_snapshots_
         workspace=lambda: repo,
         conversation_id=lambda: 'conv-now',
     )
-    after_vanish = await fresh_source.list_runs()
-    assert 'session:conv-imported' not in {run.run_id for run in after_vanish}
+    assert 'session:conv-imported' in {run.run_id for run in await fresh_source.list_runs()}
+    assert await fresh_source.run_history(run_id='session:conv-imported') == []
+
+
+async def test_list_runs_does_not_load_saved_sessions_so_newer_step_runs_stay_readable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A saved-session load that never finishes doesn't block listing or reading newer step runs."""
+    store = SqliteSessionStore(database=tmp_path / 'sessions.db')
+    steps = InMemoryStepStore()
+    catalog = _StoreCatalog(store)
+    repo = _init_repo(tmp_path / 'repo')
+    t0 = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+    await store.save(
+        summary=ConversationSummary(id='conv-imported', workspace=str(repo), created_at=t0, updated_at=t0),
+        messages=_exchange('imported-note', 'ok'),
+    )
+    await _record_step_run(
+        steps,
+        run_id='run-now',
+        conversation_id='conv-now',
+        messages=_exchange('newer-step-note', 'ok'),
+        started_at=t0 + timedelta(minutes=1),
+    )
+
+    loading = anyio.Event()
+
+    async def never_finishes(conversation_id: str) -> SavedConversation:
+        loading.set()
+        await anyio.sleep_forever()
+        raise AssertionError  # pragma: no cover
+
+    monkeypatch.setattr(catalog, 'saved', never_finishes)
+    source = RepoHistorySource(
+        step_store=steps, sessions=catalog, workspace=lambda: repo, conversation_id=lambda: 'conv-now'
+    )
+    with anyio.fail_after(READINESS_WAIT_TIMEOUT):
+        runs = await source.list_runs()
+        assert [run.run_id for run in runs] == ['session:conv-imported', 'run-now']
+        assert 'newer-step-note' in str(await source.run_history(run_id='run-now'))
+        assert not loading.is_set()
+        # The saved session's messages load only when that run is read.
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(lambda: source.run_history(run_id='session:conv-imported'))
+            await loading.wait()
+            tg.cancel_scope.cancel()
 
 
 async def test_caches_idle_and_finished_runs_invalidates_on_update_and_refreshes_active_runs(
