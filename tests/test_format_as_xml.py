@@ -8,7 +8,7 @@ from typing import Any, Self
 from uuid import UUID
 
 import pytest
-from pydantic import BaseModel, Field, computed_field
+from pydantic import BaseModel, ConfigDict, Field, computed_field
 from pydantic.dataclasses import dataclass as pydantic_dataclass
 
 from pydantic_ai import format_as_xml
@@ -655,6 +655,34 @@ def test_invalid_keys_with_field_info():
   <ok>2</ok>
 </labels>\
 """)
+
+
+def test_field_info_with_serialization_aliases():
+    class Inner(BaseModel):
+        model_config = ConfigDict(serialize_by_alias=True)
+
+        first: int = Field(serialization_alias='second', description='First field')
+        second: int = Field(serialization_alias='first', description='Second field')
+
+        @computed_field(alias='total', description='Sum of fields')
+        @property
+        def computed(self) -> int:
+            return self.first + self.second
+
+    class Outer(BaseModel):
+        inner: Inner = Field(serialization_alias='renamed', description='Not serialized by alias')
+
+    assert format_as_xml(Outer(inner=Inner(first=1, second=2)), root_tag='root', include_field_info=True) == snapshot(
+        """\
+<root>
+  <inner description="Not serialized by alias">
+    <second description="First field">1</second>
+    <first description="Second field">2</first>
+    <total description="Sum of fields">3</total>
+  </inner>
+</root>\
+"""
+    )
 
 
 def test_invalid_keys_custom_item_tag_and_nesting():
