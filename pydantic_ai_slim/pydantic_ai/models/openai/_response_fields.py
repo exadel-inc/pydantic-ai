@@ -203,15 +203,28 @@ def map_usage(
     # It isn't a declared field, so it's set the way `RequestUsage.__init__` sets extra units.
     if web_search_requests:
         setattr(request_usage, 'web_searches', web_search_requests)
+    _lift_cache_writes(request_usage, input_tokens_details)
+    return request_usage
+
+
+def _lift_cache_writes(request_usage: usage.RequestUsage, input_tokens_details: object) -> None:
+    """Set the cache write counts from the wire `usage` that genai-prices doesn't map for every provider."""
     # genai-prices maps OpenAI's nested `cache_write_tokens` on the `openai` extractors as of
     # https://github.com/pydantic/genai-prices/pull/463 (in 0.1.4), but not every OpenAI-compatible
     # provider's extractor does — Azure's still omits it — so lift it manually here.
-    # TODO: Remove this block once those remaining extractors map it. Check `prices/providers/azure.yml`.
-    if _is_str_dict(input_tokens_details):
-        cache_write_tokens = input_tokens_details.get('cache_write_tokens')
-        if isinstance(cache_write_tokens, int):
-            request_usage.cache_write_tokens = cache_write_tokens
-    return request_usage
+    # TODO: Remove this once those remaining extractors map it. Check `prices/providers/azure.yml`.
+    if not _is_str_dict(input_tokens_details):
+        return
+    cache_write_tokens = input_tokens_details.get('cache_write_tokens')
+    if isinstance(cache_write_tokens, int):
+        request_usage.cache_write_tokens = cache_write_tokens
+    # Nor does genai-prices map the Responses API's 12-hour cache writes yet, so lift them too.
+    # TODO: Remove this once its `openai` extractors map `ttl_12h_tokens` to `cache_write_12h_tokens`.
+    match input_tokens_details.get('cache_write_tokens_details'):
+        case {'ttl_12h_tokens': int() as cache_write_12h_tokens}:
+            request_usage.cache_write_12h_tokens = cache_write_12h_tokens
+        case _:
+            pass
 
 
 def add_reasoning_tokens_omitted_from_completion_tokens(

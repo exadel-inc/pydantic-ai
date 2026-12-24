@@ -977,6 +977,7 @@ _EVERY_USAGE_FIELD = RunUsage(
     input_tokens=3,
     cache_write_tokens=4,
     cache_write_1h_tokens=11,
+    cache_write_12h_tokens=12,
     cache_read_tokens=5,
     output_tokens=6,
     output_reasoning_tokens=7,
