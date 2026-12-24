@@ -444,8 +444,8 @@ class LoadAuthoredPlugin(AbstractCapability[DepsT]):
             # tools would lose the owner rules match), loads on demand or requires another, waits.
             if is_plain(capability)
             and not any(
-                # Lowered by the class or by `with_authority`; #16600 tracks a public accessor.
-                part._effective_authority != 'operator'
+                # Lowered by the class or by `with_authority`.
+                part.effective_authority != 'operator'
                 or part.id is not None
                 or part.defer_loading
                 or ((ordering := part.get_ordering()) is not None and ordering.requires)
