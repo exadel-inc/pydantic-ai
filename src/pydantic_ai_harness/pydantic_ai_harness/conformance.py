@@ -12,14 +12,16 @@ can add cases. The stand-ins a `build` uses are internal: what they are and thei
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import importlib
 import io
+import shlex
 import threading
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
-from typing import ClassVar, ParamSpec, TypeVar
+from typing import Any, ClassVar, ParamSpec, Protocol, TypeVar
 
 import pytest
 
@@ -43,13 +45,15 @@ from pydantic_ai.durable_exec.conformance import (
     _NESTED as _SUITE_COUNTS,  # pyright: ignore[reportPrivateUsage]
     DurableEngineSuite,
 )
-from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
+from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.profiles import ModelProfile
+from pydantic_ai.run import AgentRunResult
 from pydantic_ai.tools import ToolSelector
 from pydantic_ai.toolsets import FunctionToolset
+from pydantic_ai.workspaces import CommandResult, LocalWorkspaceBackend, WorkspaceCommand
 
 # A capability whose module needs an extra is imported in its builder instead, so this module imports without the
 # extra, and a suite skips only that capability's case.
@@ -72,7 +76,7 @@ from .memory import InMemoryMemoryStore, Memory
 from .permissions import PermissionRule, Permissions
 from .plan_mode import PlanApprovalDecision, PlanApprovalRequest, PlanMode, PlanModeGuard, ask_plan_approval
 from .planning import Planning, SqlitePlanStore
-from .pydantic_ai_docs import PydanticAIDocs
+from .pydantic_ai_docs import PydanticAIDocs, PydanticAIDocsToolset
 from .repo_context import RepoContext
 from .report_tool_errors import ReportToolErrors
 from .shell import Shell
@@ -138,13 +142,41 @@ def _nested_repo_context(directory: Path) -> list[AbstractCapability[None]]:
     return _repo_context(directory)
 
 
+@dataclass
+class _RequireDenial(AbstractCapability[None]):
+    """Fails a run, first or recovered, whose history has no tool result with `outcome='denied'`.
+
+    Without it, a run whose `git push` comes back as a retry instead ends the same: the scripted model answers either
+    way.
+    """
+
+    async def after_run(self, ctx: RunContext[None], *, result: AgentRunResult[Any]) -> AgentRunResult[Any]:
+        outcomes = [
+            part.outcome
+            for message in result.all_messages()
+            if isinstance(message, ModelRequest)
+            for part in message.parts
+            if isinstance(part, ToolReturnPart)
+        ]
+        if 'denied' not in outcomes:
+            raise RuntimeError(f'the `git push` call was not denied: the tool results were {outcomes}')
+        return result
+
+
 def _permissions(directory: Path) -> list[AbstractCapability[None]]:
     """`Permissions` in `'auto'` mode, with a rule that denies `git push`, over a file system and a shell.
 
-    The shell allows only `echo`, so an engine that skips the rule still can't push from a checkout above `directory`.
+    The shell allows only `echo`, so an engine that skips the rule still can't push from a checkout above `directory`,
+    and the run fails, as it lacks the denial.
     """
     rules = [PermissionRule[None]('deny', command='git push', reason='Pushing is for people.')]
-    return [Permissions('auto', rules=rules), FileSystem(), Shell(allowed_commands=['echo']), LocalWorkspace(directory)]
+    return [
+        Permissions('auto', rules=rules),
+        FileSystem(),
+        Shell(allowed_commands=['echo']),
+        LocalWorkspace(directory),
+        _RequireDenial(),
+    ]
 
 
 def _read_file_key(call: ToolCallPart) -> str | None:
@@ -170,7 +202,11 @@ def _deduplicate_file_reads(directory: Path) -> list[AbstractCapability[None]]:
 
 
 def _pydantic_ai_docs(directory: Path) -> list[AbstractCapability[None]]:
-    """`PydanticAIDocs` over a local copy of the docs with one page, uncached."""
+    """`PydanticAIDocs` over a local copy of the docs with one page, uncached.
+
+    `HarnessDurableEngineSuite` makes its remote fallback fail, so a run that misses the local page fails rather than
+    fetching it from GitHub on both the run and its recovery.
+    """
     (directory / 'docs').mkdir()
     (directory / 'docs' / 'hooks.md').write_text('# Hooks\n')
     return [PydanticAIDocs(local_docs_path=directory / 'docs', cache=False), LocalWorkspace(directory)]
@@ -593,6 +629,65 @@ _COUNTED_METHODS: tuple[tuple[str, type, str], ...] = (
 make again."""
 
 
+async def _offline_fetch(self: object, file: str) -> str:
+    """`PydanticAIDocsToolset`'s remote fallback, failing without opening a connection."""
+    raise RuntimeError(
+        f'`HarnessDurableEngineSuite` keeps `PydanticAIDocs` offline: it tried to fetch {file!r} remotely'
+    )
+
+
+class _Run(Protocol):
+    def __call__(
+        self,
+        backend: LocalWorkspaceBackend,
+        command: WorkspaceCommand,
+        /,
+        *,
+        shell: bool = False,
+        env: Mapping[str, str] | None = None,
+        timeout: float | None = None,
+    ) -> Awaitable[CommandResult]: ...
+
+
+def _counting_writes(
+    write: Callable[[LocalWorkspaceBackend, str, bytes], Awaitable[None]],
+) -> Callable[[LocalWorkspaceBackend, str, bytes], Awaitable[None]]:
+    """`LocalWorkspaceBackend.write_bytes`, counting each write as `workspace.write[<path> <digest>]`.
+
+    The path is relative to the working directory, so a case's keys are the same in any directory. Keying a write by
+    what it writes counts a file written then edited as two writes, and a restart that writes the same again under the
+    same keys.
+    """
+
+    async def counting(self: LocalWorkspaceBackend, path: str, data: bytes) -> None:
+        relative = path.removeprefix(f'{(await self.working_dir()).rstrip("/")}/')
+        _SUITE_COUNTS[f'workspace.write[{relative} {hashlib.sha256(data).hexdigest()[:12]}]'] += 1
+        await write(self, path, data)
+
+    return counting
+
+
+def _counting_commands(run: _Run) -> _Run:
+    """`LocalWorkspaceBackend.run`, counting each command as `workspace.run[<command>]`.
+
+    The working directory is written `.` in the key, so a case's keys are the same in any directory.
+    """
+
+    async def counting(
+        self: LocalWorkspaceBackend,
+        command: WorkspaceCommand,
+        *,
+        shell: bool = False,
+        env: Mapping[str, str] | None = None,
+        timeout: float | None = None,
+    ) -> CommandResult:
+        text = command if isinstance(command, str) else shlex.join(command)
+        _SUITE_COUNTS[f'workspace.run[{text.replace(await self.working_dir(), ".")}]'] += 1
+        return await run(self, command, shell=shell, env=env, timeout=timeout)
+
+    return counting
+
+
 def _counting(key: str, method: Callable[P, T]) -> Callable[P, T]:
     """`method`, counting each call in the suite's own counts under `key`, when its request starts."""
 
@@ -633,11 +728,16 @@ class HarnessDurableEngineSuite(DurableEngineSuite):
 
     @pytest.fixture(autouse=True)
     def _count_stores(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Count the writes and reads of the stores the Harness cases' stand-ins use, beside the suite's own counts.
+        """Count the store calls and workspace effects of the Harness cases, beside the suite's own counts.
 
-        They're counted in this process, whatever `count_requests` returns, so an override that counts stand-ins of
-        its own keeps them.
+        The workspace effects are the file writes and commands of the local workspace backend, which a recovery must
+        not repeat even when it records the same units and returns the same output. They're counted in this
+        process, whatever `count_requests` returns, so an override that counts stand-ins of its own keeps them.
+        `PydanticAIDocs`' remote fallback fails, so its case can't pass by fetching the page from GitHub.
         """
         for key, owner, method in _COUNTED_METHODS:
             monkeypatch.setattr(owner, method, _counting(key, getattr(owner, method)))
         monkeypatch.setattr(InMemoryWorkLogStore, 'read', _counting_log_reads(InMemoryWorkLogStore.read))
+        monkeypatch.setattr(LocalWorkspaceBackend, 'write_bytes', _counting_writes(LocalWorkspaceBackend.write_bytes))
+        monkeypatch.setattr(LocalWorkspaceBackend, 'run', _counting_commands(LocalWorkspaceBackend.run))
+        monkeypatch.setattr(PydanticAIDocsToolset, '_fetch_remote', _offline_fetch)
