@@ -568,6 +568,11 @@ class TestCombine:
 
 
 class TestPassthrough:
+    async def test_unencodable_text_passes_through(self):
+        # A lone surrogate cannot be UTF-8 encoded, and `Passthrough` needs no bytes.
+        cap: ToolOutputLimits[object] = ToolOutputLimits(bands=[Band(over=0, action=Passthrough())])
+        assert await _run(cap, 'text \ud800') == 'text \ud800'
+
     async def test_read_tool_exempt_by_kind(self):
         cap: ToolOutputLimits[object] = ToolOutputLimits(bands=[Band(over=1, action=Truncate(max_chars=2))])
         out = await cap.after_tool_execute(
@@ -782,6 +787,14 @@ class TestSpill:
         handle = out.metadata['overflow_handle']
         assert handle == 'run-1/call-1.0'
         assert await store.read(handle) == text.encode('utf-8')
+
+    async def test_spill_reports_utf8_bytes_of_non_ascii_text(self, tmp_path: Path):
+        cap: ToolOutputLimits[object] = ToolOutputLimits(
+            bands=[Band(over=10, action=Spill())], store=LocalFileOverflowStore(base_dir=tmp_path)
+        )
+        out = await _run(cap, 'é' * 100)
+        assert isinstance(out, ToolReturn)
+        assert out.metadata['overflow_bytes'] == 200
 
     async def test_spill_binary_verbatim(self, tmp_path: Path):
         store = LocalFileOverflowStore(base_dir=tmp_path)
@@ -1161,6 +1174,12 @@ class TestSummarize:
         )
         out = await _run(cap, 'x' * 100)
         assert out == _summary('big_tool:100')
+
+    async def test_custom_summarizer_gets_unencodable_text(self):
+        cap: ToolOutputLimits[object] = ToolOutputLimits(
+            bands=[Band(over=5, action=Summarize(summarize=lambda _name, text: f'{len(text)}'))]
+        )
+        assert await _run(cap, 'x' * 99 + '\ud800') == _summary('100')
 
     async def test_custom_async_summarizer(self):
         async def summ(name: str, text: str) -> str:
