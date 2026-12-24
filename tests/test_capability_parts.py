@@ -2374,6 +2374,7 @@ def test_a_wrapper_keeps_the_authority_of_what_it_wraps() -> None:
         'by_class': CapabilitySource('by_class', authority='none'),
         'by_instance': CapabilitySource('by_instance', authority='user'),
     }
+    assert (by_class.effective_authority, by_instance.effective_authority) == ('none', 'user')
 
 
 class _SourcesAtQueueTime(list[PendingMessage]):
@@ -2472,14 +2473,14 @@ def test_local_workspace_authority_is_the_capability_authority(tmp_path: Path) -
     """`LocalWorkspace(authority=...)` sets the files' default level and caps what the capability itself enqueues."""
     workspace = LocalWorkspace(tmp_path, authority='user')
     assert workspace.authority == 'user'
-    assert workspace._effective_authority == 'user'  # pyright: ignore[reportPrivateUsage]
+    assert workspace.effective_authority == 'user'
     assert replace(workspace, read_only=True).authority == 'user'
     lowered = workspace.with_authority('none')
     # Lowering what it enqueues leaves the files' level as it was.
     assert lowered.authority == 'user'
-    assert lowered._effective_authority == 'none'  # pyright: ignore[reportPrivateUsage]
+    assert lowered.effective_authority == 'none'
     assert LocalWorkspace(tmp_path).authority == 'operator'
-    assert LocalWorkspace(tmp_path).with_authority('operator')._effective_authority == 'operator'  # pyright: ignore[reportPrivateUsage]
+    assert LocalWorkspace(tmp_path).with_authority('operator').effective_authority == 'operator'
 
 
 @dataclass

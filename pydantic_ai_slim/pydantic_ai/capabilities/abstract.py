@@ -731,6 +731,16 @@ class AbstractCapability(_CapabilityAuthority, ABC, Generic[AgentDepsT]):
         return _utils.replace_no_init(self, _authority_ceiling=_lower_authority(self._effective_authority, authority))
 
     @property
+    def effective_authority(self) -> Authority:
+        """The most [authority][pydantic_ai.messages.Authority] this instance's enqueued parts and instructions can carry.
+
+        The class's [`authority`][pydantic_ai.capabilities.AbstractCapability], lowered by
+        [`with_authority`][pydantic_ai.capabilities.AbstractCapability.with_authority] on this instance, and for a
+        [`WrapperCapability`][pydantic_ai.capabilities.WrapperCapability] by the wrapped capability's.
+        """
+        return self._effective_authority
+
+    @property
     def _effective_authority(self) -> Authority:
         """The class's `authority`, lowered by `with_authority` on this instance.
 
