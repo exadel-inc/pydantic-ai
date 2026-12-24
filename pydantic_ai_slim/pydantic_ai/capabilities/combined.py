@@ -549,14 +549,14 @@ class CombinedCapability(AbstractCapability[AgentDepsT]):
     def get_native_tools(self) -> Sequence[AgentNativeTool[AgentDepsT]]:
         native_tools: list[AgentNativeTool[AgentDepsT]] = []
         for capability in self._dispatch:
-            cap_native_tools = capability.get_native_tools() or []
-            if capability.defer_loading is not True:
-                native_tools.extend(cap_native_tools)
-                continue
+            for native_tool in capability.get_native_tools() or []:
+                if capability.defer_loading is not True and not callable(native_tool):
+                    native_tools.append(native_tool)
+                    continue
 
-            for native_tool in cap_native_tools:
-
-                def deferred_native_tool(
+                # A native tool function runs as its capability, as its toolset does, so it can use
+                # `ctx.instrumentation`; a deferred capability's contributes nothing until it's loaded.
+                def capability_native_tool(
                     ctx: RunContext[AgentDepsT],
                     *,
                     capability: AbstractCapability[AgentDepsT] = capability,
@@ -569,7 +569,7 @@ class CombinedCapability(AbstractCapability[AgentDepsT]):
                         return native_tool(cap_ctx)
                     return native_tool
 
-                native_tools.append(deferred_native_tool)
+                native_tools.append(capability_native_tool)
         return native_tools
 
     @property

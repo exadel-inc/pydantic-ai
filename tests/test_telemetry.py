@@ -57,6 +57,7 @@ from pydantic_ai.exceptions import (
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.instrumented import InstrumentationSettings
 from pydantic_ai.models.test import TestModel
+from pydantic_ai.native_tools import WebSearchTool
 from pydantic_ai.realtime.codec import ResponseDone, ToolCall
 from pydantic_ai.tool_manager import ToolManager
 from pydantic_ai.tools import SpanReference, ToolDefinition
@@ -636,6 +637,31 @@ async def test_spans_and_decisions_carry_the_capability_id(instrumented: Instrum
             ('invoke_agent agent', None),
         ]
     )
+
+
+async def test_a_native_tool_function_records_for_its_capability(instrumented: Instrumented):
+    """A capability's native tool function gets a context attributed to the capability, as its toolset does."""
+    instrumentation, exporter = instrumented(False)
+
+    @dataclass
+    class TraceInNativeTool(AbstractCapability[object]):
+        telemetry_namespace = 'example'
+
+        def get_native_tools(self) -> list[Callable[[RunContext[object]], WebSearchTool | None]]:
+            def web_search(ctx: RunContext[object]) -> WebSearchTool | None:
+                ctx.instrumentation.record_decision('example native')
+                return None  # `TestModel` supports no native tools
+
+            return [web_search]
+
+    agent = Agent(TestModel(), capabilities=[TraceInNativeTool(id='native'), instrumentation])
+    await agent.run('go')
+
+    assert [
+        (span.name, (span.attributes or {}).get(CAPABILITY_ID))
+        for span in exporter.get_finished_spans()
+        if span.name.startswith('example')
+    ] == snapshot([('example native', 'native')])
 
 
 def span_ids(span: ReadableSpan) -> tuple[str, str]:
