@@ -127,7 +127,8 @@ Plugins load and unload while Pax runs. The rules that make that safe:
   their instructions through `AppendedInstructions`; one that hooks the run binds as
   itself, and its instructions rewrite the prompt. `load_plugin` won't reload a plugin
   this turn didn't load itself that hooks the run or handles `turn_start`; that's left to
-  `/plugins reload`. Served tools are withdrawn once their plugin unloads.
+  `/plugins reload`. Served tools are withdrawn once their plugin unloads. One whose served tools
+  are named like a tool the run has is unloaded and the model told, as its bind would end the run.
 - **Plugins are per live session; declarations are per process.** Each live
   session's `SessionPlugins` (`plugins/loader.py`) holds its loaded instances,
   guards, and deferred ends, and is its `host.plugins`. They all join the
