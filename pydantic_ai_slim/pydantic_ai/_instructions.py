@@ -918,8 +918,8 @@ def update_lowered_instruction_history(
     `authorities` are those capabilities, by the id their block is keyed beneath, and `parts` the instruction parts
     this request resolved, after the `before_model_request` hooks; parts of other blocks are ignored. A block whose
     joined text or authority differs from what the model last received is stated again, at the authority it has now,
-    and one in history that resolved to nothing, or whose capability is no longer lowered or configured, is withdrawn.
-    A block a load in history owns, `loaded`, is left to `update_loaded_instruction_history`, which records it at its
+    and one in history that resolved to nothing, or whose capability is no longer lowered or configured, is withdrawn,
+    ahead of the blocks stated. A block a load in history owns, `loaded`, is left to `update_loaded_instruction_history`, which records it at its
     capability's authority too.
     """
     owned: dict[str, Authority] = {
@@ -937,19 +937,21 @@ def update_lowered_instruction_history(
         for instruction_id, value in LoweredInstructions.of(messages).values.items()
         if _loaded_block_capability_id(instruction_id) not in loaded
     }
+    # Withdrawals go first: a withdrawal's note can't name a capability without an `id`, so after a block it reads as
+    # withdrawing that block.
     changes = [
-        InstructionDeltaPart(
-            id=instruction_id, content=content, source=_delta_source_for_authority(instruction_id, authority)
-        )
-        for instruction_id, (content, authority) in current.items()
-        if recorded.get(instruction_id) != (content, authority)
-    ]
-    changes.extend(
         InstructionDeltaPart(
             id=instruction_id, content=None, source=_delta_source_for_authority(instruction_id, authority)
         )
         for instruction_id, (_, authority) in recorded.items()
         if instruction_id not in current
+    ]
+    changes.extend(
+        InstructionDeltaPart(
+            id=instruction_id, content=content, source=_delta_source_for_authority(instruction_id, authority)
+        )
+        for instruction_id, (content, authority) in current.items()
+        if recorded.get(instruction_id) != (content, authority)
     )
     if changes:
         for target in targets:
