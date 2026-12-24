@@ -202,7 +202,7 @@ async def test_busy_session_resumes_as_a_fork_of_its_latest_step(tmp_path: Path)
     notice = await second.resume(head.id)
     fork = second.summary
     assert notice == (
-        f'Session is busy in process {os.getpid()}. Resumed a fork of it instead: first (fork) ({fork.id}). '
+        f'Session is busy in process {os.getpid()}. Resumed a fork of it instead: "first (fork)" ({fork.id}). '
         'The original keeps running there and may still change files. No tools were replayed.'
     )
     assert fork.id != head.id
@@ -233,7 +233,7 @@ async def test_busy_session_resumes_in_its_existing_fork(tmp_path: Path) -> None
     third = saved_session(tmp_path)
     notice = await third.resume(head.id)
     assert notice == (
-        f'Session is busy in process {os.getpid()}. Resumed its existing fork instead: first (fork) ({fork.id}). '
+        f'Session is busy in process {os.getpid()}. Resumed its existing fork instead: "first (fork)" ({fork.id}). '
         'The original keeps running there and may still change files.'
     )
     assert third.summary.id == fork.id

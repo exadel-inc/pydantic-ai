@@ -2325,7 +2325,7 @@ def test_sessions_continue_in_their_own_directories(
         snapshot = receive_until(socket, Snapshot)[1]
         assert (snapshot.session.id, snapshot.session.workspace) == (copy, str(other.resolve()))
 
-        assert receive_until(socket, Notice)[1].text.startswith('Resumed There (fork)')
+        assert receive_until(socket, Notice)[1].text.startswith('Resumed "There (fork)"')
         web_.post('/api/input', {'text': '/cd'})
         assert receive_until(socket, Notice)[1].text == f'This session works in {other.resolve()}.'
         web_.post('/api/input', {'text': '/exit'})

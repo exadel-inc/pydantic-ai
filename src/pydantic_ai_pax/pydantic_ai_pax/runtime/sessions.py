@@ -342,6 +342,16 @@ class Sessions(Generic[DepsT, OutputT]):
         await self._rename_saved((await self.store.get(conversation_id=conversation_id)).summary, title)
         await self.session.renamed(conversation_id=conversation_id, title=title)
 
+    async def rename_current(self, args: list[str]) -> str:
+        """`/rename TITLE`: retitle the current session and save the title, as a rename in `/resume` does."""
+        if not args:
+            raise ValueError('Usage: /rename TITLE')
+        try:
+            await self.rename(self.session.conversation_id, ' '.join(args)[:100])
+        except LookupError as missing:
+            raise ValueError('Nothing to rename yet: this session is saved after its first message.') from missing
+        return f'Renamed this session to "{self.session.title}".'
+
     async def _rename_saved(self, source: ConversationSummary, title: str) -> None:
         """Save `title` as a manual title, keeping one a naming model would otherwise replace."""
         if not await self.store.name(

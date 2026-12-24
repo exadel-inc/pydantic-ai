@@ -1794,10 +1794,10 @@ class Session(Generic[DepsT, OutputT]):
                 warning = ' Interrupted session: inspect external effects before continuing. No tools were replayed.'
                 messages = interrupted_history(messages)
             summary = saved.summary
-            notice = f'Resumed {summary.title} ({summary.id}).{warning}'
+            notice = f'Resumed "{summary.title}" ({summary.id}).{warning}'
             if busy is not None:
                 notice = (
-                    f'{busy} Resumed its existing fork instead: {summary.title} ({summary.id}). '
+                    f'{busy} Resumed its existing fork instead: "{summary.title}" ({summary.id}). '
                     f'The original keeps running there and may still change files.{warning}'
                 )
             if unarchive and forking is None and summary.archived_at is not None:
@@ -1811,7 +1811,7 @@ class Session(Generic[DepsT, OutputT]):
                 summary = await self.conversations.save(summary=copy, messages=messages)
                 await self._copy_repl(saved.summary.id, summary.id)
                 notice = (
-                    f'{forking} Resumed a fork of it instead: {summary.title} ({summary.id}). '
+                    f'{forking} Resumed a fork of it instead: "{summary.title}" ({summary.id}). '
                     'The original keeps running there and may still change files. No tools were replayed.'
                 )
             assert self.auxiliary_store is not None
