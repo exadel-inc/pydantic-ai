@@ -838,6 +838,13 @@ def test_stored_system_voice_tag_fails_validation() -> None:
         ModelMessagesTypeAdapter.validate_python(dumped)
 
 
+def test_stored_attribute_the_kind_no_longer_declares_fails_validation() -> None:
+    dumped = ModelMessagesTypeAdapter.dump_python([ModelRequest(parts=[report()])], mode='json')
+    dumped[0]['parts'][0]['rendering']['attributes'] = ['task_id', 'priority']
+    with pytest.raises(UserError, match=r"renders 'priority' as attributes, but `TaskReportPart` declares no such"):
+        ModelMessagesTypeAdapter.validate_python(dumped)
+
+
 # Rendering
 
 
