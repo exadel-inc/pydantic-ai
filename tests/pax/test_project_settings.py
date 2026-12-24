@@ -72,7 +72,8 @@ def test_walk_up_stops_at_the_git_root(tmp_path: Path) -> None:
     (repo / '.git').mkdir()
     assert find_project_file(nested) is None, 'a file above the git root is not this project'
     (repo / '.git').rmdir()
-    assert find_project_file(nested) == above
+    assert find_project_file(nested) is None, 'outside a repository, a parent directory is not this project'
+    assert find_project_file(tmp_path) == above, 'outside a repository, the workspace itself is searched'
 
     (repo / '.git').write_text('gitdir: elsewhere')
     inside = write(repo, {'thinking': True})
@@ -85,7 +86,9 @@ def test_permission_failures_are_boundaries_not_absences(tmp_path: Path, monkeyp
     repo = tmp_path / 'repo'
     nested = repo / 'src'
     nested.mkdir(parents=True)
-    write(tmp_path, {'thinking': False})
+    legacy = repo / '.clai' / 'settings.json'
+    legacy.parent.mkdir()
+    legacy.write_text('{}')
     real_stat = Path.stat
 
     def locked(name: str, parent: Path) -> None:
@@ -97,17 +100,18 @@ def test_permission_failures_are_boundaries_not_absences(tmp_path: Path, monkeyp
         monkeypatch.setattr(Path, 'stat', stat)
 
     locked('.git', repo)
-    assert find_project_file(nested) is None, 'an unreadable .git still marks the repository boundary'
+    assert find_project_file(nested) == legacy, 'an unreadable .git still marks the repository root'
     locked('settings.json', repo / '.pax')
     with pytest.raises(ValueError, match=r'repo/\.pax/settings\.json: '):
-        load_project_settings(nested)
+        load_project_settings(repo)
     (repo / '.pax').touch()
     monkeypatch.setattr(Path, 'stat', real_stat)
-    assert find_project_file(nested) == tmp_path / PROJECT_FILE, 'a file named .pax is not a settings folder'
+    assert find_project_file(repo) == legacy, 'a file named .pax is not a settings folder'
 
 
 def test_load_layers_between_store_and_flags(tmp_path: Path) -> None:
     path = write(tmp_path, {'thinking': False, 'request_limit': 7, 'colour': 'mauve', 'zeta': 1})
+    (tmp_path / '.git').mkdir()
     project = load_project_settings(tmp_path / 'deeper')
     assert project.path == path
     assert project.overrides == {'display.thinking': False}
