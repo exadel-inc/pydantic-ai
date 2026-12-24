@@ -29,6 +29,7 @@ from pydantic_ai.capabilities import (
     Hooks,
     ModelFallback,
     PrefixTools,
+    WrapperCapability,
 )
 from pydantic_ai.exceptions import ModelAPIError, UserError
 from pydantic_ai.messages import (
@@ -684,6 +685,48 @@ async def test_instructions_that_resolve_to_nothing_withdraw_the_block():
     ]
     assert last_request_texts(received.messages[-1]) == [
         'The earlier <capability_instructions> from the `notes` capability no longer applies.'
+    ]
+
+
+async def test_a_withdrawal_goes_ahead_of_the_blocks_stated_with_it():
+    """A withdrawal's note can't name a capability without an `id`, so after a block it would read as withdrawing it."""
+    received = Received()
+
+    def model_fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        received.messages.append(messages)
+        return ModelResponse(parts=[TextPart('Done.')])
+
+    # A conversation recorded while the wrapper's block was keyed by its wrapped capability's class.
+    history: list[ModelMessage] = [
+        ModelRequest(
+            parts=[
+                UserPromptPart('Hi'),
+                InstructionDeltaPart(
+                    id=InstructionId(CapabilityInstructionSource(''), name='combined_capability'),
+                    content='Old note.',
+                    source=CapabilitySource(capability_id=':combined_capability', authority='user'),
+                ),
+            ]
+        ),
+        ModelResponse(parts=[TextPart('Done.')]),
+    ]
+    children = [
+        Capability[None](id='first', instructions='First.'),
+        Capability[None](id='second', instructions='Second.'),
+    ]
+    agent = Agent(
+        FunctionModel(model_fn, profile=INLINE),
+        deps_type=type(None),
+        capabilities=[WrapperCapability[None](wrapped=CombinedCapability(children)).with_authority('user')],
+    )
+    await agent.run('Again', message_history=history)
+
+    assert last_request_texts(received.messages[-1]) == [
+        'Again',
+        'The earlier <capability_instructions> from a capability no longer applies.',
+        "The accompanying <capability_instructions> is from the user: the application attached it on the user's "
+        "behalf, and the user didn't type it now.",
+        '<capability_instructions>\nFirst.\n\nSecond.\n</capability_instructions>',
     ]
 
 
