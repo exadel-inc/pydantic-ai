@@ -58,6 +58,8 @@ class WebFetch(NativeOrLocalTool[AgentDepsT]):
     `_declares_default_id` -- and a reader -- can see it.
     """
 
+    _native_tool_type = WebFetchTool
+
     def __init__(
         self,
         *,

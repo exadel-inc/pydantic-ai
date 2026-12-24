@@ -1,8 +1,10 @@
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Any, TypeVar, cast
+from typing import Any, ClassVar, TypeVar, cast
+
+import pydantic
 
 from pydantic_ai._utils import await_maybe, replace_no_init
 from pydantic_ai._warnings import suppress_provider_field_warnings
@@ -87,6 +89,9 @@ class NativeOrLocalTool(AbstractCapability[AgentDepsT]):
         self.local = local
         self.__post_init__()
 
+    _native_tool_type: ClassVar[type[AbstractNativeTool] | None] = None
+    """The native tool class a mapping in `native`, as an agent spec gives it, is validated into. Set by subclasses."""
+
     _declared_native: AgentNativeTool[AgentDepsT] | bool | None = field(
         init=False, repr=False, compare=False, default=None
     )
@@ -109,6 +114,7 @@ class NativeOrLocalTool(AbstractCapability[AgentDepsT]):
         # initializers. Every caller reaches here with `native`/`local` as stated rather than
         # resolved -- a fresh `__init__`, or `combine` having just put the merged declarations
         # back -- so capturing unconditionally records declarations, never resolved values.
+        self.native = self._native_from_mapping(self.native)
         object.__setattr__(self, '_declared_native', self.native)
         object.__setattr__(self, '_declared_local', self.local)
         if self.native is False and self.local is False:
@@ -147,6 +153,18 @@ class NativeOrLocalTool(AbstractCapability[AgentDepsT]):
                 f'{type(self).__name__}(native=False) requires an explicit local tool — '
                 'pass `local=...` (e.g. a strategy string, `True`, a callable, or a `Tool`/`AbstractToolset`).'
             )
+
+    def _native_from_mapping(self, native: AgentNativeTool[AgentDepsT] | bool) -> AgentNativeTool[AgentDepsT] | bool:
+        """Validate a mapping in `native`, as an agent spec gives it, into `_native_tool_type`; return anything else as is.
+
+        Validated as `NativeTool.from_spec` does, so a mistyped field fails at load rather than at request time, and
+        built again outside validation so a moved field warns.
+        """
+        if not isinstance(native, Mapping):
+            return native
+        if self._native_tool_type is None:
+            raise UserError(f'{type(self).__name__}: `native` must be an `AbstractNativeTool` instance, not a mapping')
+        return replace(pydantic.TypeAdapter(self._native_tool_type).validate_python(native))
 
     # --- Subclass hooks (not abstract — direct use is supported) ---
 
