@@ -1925,6 +1925,41 @@ class TestSearchFiles:
             '[1 files skipped (too large or unreadable): large.txt]'
         )
 
+    async def test_skips_large_files_of_unreported_size(self, fs_root: Path) -> None:
+        # The listings report no sizes, so the walk checks the bytes it read.
+        (fs_root / 'large.txt').write_bytes(b'needle\n' + b'x' * (10 << 20))
+        toolset = FileSystem[None](root_dir=fs_root).get_toolset()
+        assert isinstance(toolset, FileSystemToolset)
+        assert await toolset.search_files('needle', workspace=FilesystemOnlyWorkspace(fs_root)) == (
+            '[1 files skipped (too large or unreadable): large.txt]\n'
+            '[3 hidden entries omitted; name a hidden path explicitly to include it]'
+        )
+
+    async def test_command_search_skips_large_files(self, fs_root: Path) -> None:
+        (fs_root / 'large.txt').write_bytes(b'needle\n' + b'x' * (10 << 20))
+        (fs_root / 'good.txt').write_text('needle')
+
+        class UnsizedWorkspace(LocalWorkspaceBackend):
+            async def stat(self, path: str) -> FileEntry:
+                return replace(await super().stat(path), size=None)
+
+        toolset = FileSystem[None](root_dir=fs_root).get_toolset()
+        assert isinstance(toolset, FileSystemToolset)
+        # `rg` skips a large file it walks to, and lists it; one named explicitly is skipped by its size,
+        # or, when the workspace reports none, by the same listing.
+        for workspace in (ws := LocalWorkspaceBackend(fs_root), UnsizedWorkspace(fs_root)):
+            assert (await toolset.search_files('needle', workspace=workspace)).splitlines() == [
+                '[1 matching line in 1 file]',
+                'good.txt:1:needle',
+                '[1 files skipped (too large or unreadable): large.txt]',
+            ]
+            assert await toolset.search_files('needle', path='large.txt', workspace=workspace) == (
+                '[1 files skipped (too large or unreadable): large.txt]'
+            )
+        # A large file the glob leaves out is not named.
+        (fs_root / 'subdir' / 'large.txt').write_bytes(b'needle\n' + b'x' * (10 << 20))
+        assert await toolset.search_files('needle', include_glob='subdir/*.py', workspace=ws) == 'No matches found.'
+
     @pytest.mark.parametrize(
         ('pattern', 'line'),
         [
