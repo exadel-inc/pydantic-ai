@@ -1098,7 +1098,8 @@ class OpenAIJsonSchemaTransformer(JsonSchemaTransformer):
         if self.root_ref is not None:
             result.pop('$ref', None)  # We replace references to the self.root_ref with just '#' in the transform method
             root_key = re.sub(r'^#/\$defs/', '', self.root_ref).replace('~1', '/').replace('~0', '~')
-            root_schema = self.defs.get(root_key)
+            # Merge the walked definition: the walk may have consumed parts of the `self.defs` entry in place.
+            root_schema = result.get('$defs', {}).get(root_key)
             assert not isinstance(root_schema, bool)
             result.update(root_schema or {})
 

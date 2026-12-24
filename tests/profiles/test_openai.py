@@ -590,6 +590,22 @@ def test_json_schema_transformer_removes_unsupported_regex_lookarounds():
     )
 
 
+@pytest.mark.parametrize('strict', [None, True])
+def test_json_schema_transformer_root_ref_to_typeless_union(strict: bool | None):
+    """A root `$ref` to a recursive union keeps the union's `anyOf` at the root that its `$ref`s now point to.
+
+    A unit test because Pydantic doesn't emit this shape for a tool or output schema, so no request reaches it.
+    """
+    union = {'anyOf': [{'type': 'string'}, {'type': 'array', 'items': {'$ref': '#'}}]}
+    schema = {
+        '$ref': '#/$defs/U',
+        '$defs': {
+            'U': {'anyOf': [{'type': 'string'}, {'type': 'array', 'items': {'$ref': '#/$defs/U'}}], 'title': 'U'}
+        },
+    }
+    assert OpenAIJsonSchemaTransformer(schema, strict=strict).walk() == {'$defs': {'U': union}, **union}
+
+
 class _Address(BaseModel):
     street: str
     city: str
