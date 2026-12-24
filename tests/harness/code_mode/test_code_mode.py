@@ -5764,8 +5764,37 @@ class TestCodeModeOSAccess:
         assert isinstance(wrapper, CodeModeToolset)
         ctx = await build_ctx(None, wrapper)
         tools = await wrapper.get_tools(ctx)
-        with pytest.raises(ModelRetry, match='is not supported in this environment'):
+        with pytest.raises(ModelRetry, match='is not supported in this environment') as exc_info:
             await wrapper.call_tool('run_code', {'code': code}, ctx, tools['run_code'])
+        no_clock_advice = 'This sandbox has no clock configured'
+        if 'random' in code:
+            assert no_clock_advice not in exc_info.value.message
+        else:
+            assert no_clock_advice in exc_info.value.message
+            assert 'The task does not need timing code' in exc_info.value.message
+
+    @pytest.mark.parametrize('code', ['import datetime\ndatetime.date.today()', 'import time\ntime.monotonic()'])
+    async def test_no_clock_advice_covers_other_clock_reads(self, code: str) -> None:
+        wrapper = CodeMode[object]().get_wrapper_toolset(_build_function_toolset(add))
+        assert isinstance(wrapper, CodeModeToolset)
+        ctx = await build_ctx(None, wrapper)
+        tools = await wrapper.get_tools(ctx)
+        with pytest.raises(ModelRetry, match='This sandbox has no clock configured'):
+            await wrapper.call_tool('run_code', {'code': code}, ctx, tools['run_code'])
+
+    async def test_no_clock_advice_skipped_when_a_handler_refuses_the_clock(self) -> None:
+        """A handler's own refusal is not the missing-clock case, even with Monty's wording."""
+
+        def os_cb(*, name: OsFunction, args: tuple[Any, ...], kwargs: dict[str, Any], **_: Any) -> Any:
+            raise RuntimeError(f"'{name}' is not supported in this environment")
+
+        wrapper = CodeMode[object](os_access=os_cb).get_wrapper_toolset(_build_function_toolset(add))
+        assert isinstance(wrapper, CodeModeToolset)
+        ctx = await build_ctx(None, wrapper)
+        tools = await wrapper.get_tools(ctx)
+        with pytest.raises(ModelRetry, match='is not supported in this environment') as exc_info:
+            await wrapper.call_tool('run_code', {'code': 'import time\ntime.time()'}, ctx, tools['run_code'])
+        assert 'no clock configured' not in exc_info.value.message
 
     async def test_os_callback_answers_the_clock(self) -> None:
         seen: list[str] = []

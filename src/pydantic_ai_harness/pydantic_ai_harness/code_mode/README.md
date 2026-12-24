@@ -1125,9 +1125,11 @@ Code runs inside [Monty](https://github.com/pydantic/monty), a sandboxed Python 
   and wait APIs are unavailable
 - No clock or randomness by default: `datetime.datetime.now()`, `datetime.date.today()`,
   `time.time()`, and unseeded `random` fail unless an `os_access` handler implements them (the
-  built-in `OSAccess` does), or, for the clock, `os_policy` sets one; `time.sleep` and
-  `asyncio.sleep` really wait, up to the sleep allowance in [Resource limits](#resource-limits), and
-  in a Temporal workflow or an Azure Durable Task orchestration a sleep is a durable timer
+  built-in `OSAccess` does), or, for the clock, `os_policy` sets one. With neither, a clock read
+  fails with a retry telling the model the sandbox has no clock configured and the task needs no
+  timing code; `CodeMode(os_policy={'datetime': 'system'})` gives sandboxed code the host clock.
+  `time.sleep` and `asyncio.sleep` really wait, up to the sleep allowance in
+  [Resource limits](#resource-limits), and in a Temporal workflow or an Azure Durable Task orchestration a sleep is a durable timer
 - No `import *`
 - Filesystem I/O needs an `os_access` handler or a `mount`; `os.getenv`/`os.environ` need an
   `os_access` handler

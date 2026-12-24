@@ -1050,8 +1050,24 @@ def _raise_escaped_tool_failed(error: MontyFailure, execution: RunCodeExecution,
     raise ToolFailed(content + reset_advice) from escaped
 
 
-def _runtime_failure_retry(error: MontyFailure, execution: RunCodeExecution, *, reset_advice: str) -> ModelRetry:
-    """Build the retry for an uncaught sandbox runtime error, including any session-reset advice."""
+# Monty's message when a clock read reaches `os_access` and no handler is set; `time.monotonic()`
+# and `time.perf_counter()` read `time.time` too.
+_CLOCK_DENIED = re.compile(r"'(time\.time|datetime\.now|date\.today)' is not supported in this environment")
+_NO_CLOCK_ADVICE = (
+    '\n\nThis sandbox has no clock configured, so `time.time()`, `datetime.datetime.now()`, and '
+    '`datetime.date.today()` are unavailable. The task does not need timing code: remove the clock '
+    'calls and try again.'
+)
+
+
+def _runtime_failure_retry(
+    error: MontyFailure, execution: RunCodeExecution, *, reset_advice: str, no_clock: bool
+) -> ModelRetry:
+    """Build the retry for an uncaught sandbox runtime error, including any session-reset advice.
+
+    `no_clock` says no `os_access` handler or `os_policy` clock is configured, so Monty's denial of a
+    clock read gets advice saying why.
+    """
     # Tool errors (e.g. a wrapped tool's `ModelRetry`) re-raise in the sandbox and surface
     # here if uncaught. Re-wrapping a `ModelRetry` is fine: the display keeps its message
     # and the model still gets a retry.
@@ -1078,6 +1094,8 @@ def _runtime_failure_retry(error: MontyFailure, execution: RunCodeExecution, *, 
             'Check the calls already started before continuing, and do not replay '
             'completed side effects.'
         )
+    if no_clock and 'RuntimeError' in error.exception_types and _CLOCK_DENIED.fullmatch(error.message):
+        message += _NO_CLOCK_ADVICE
     _raise_run_ending_error(execution)
     return ModelRetry(message)
 
@@ -1904,7 +1922,8 @@ class CodeModeToolset(WrapperToolset[AgentDepsT]):
                 run_state.has_executed_feed = True
                 reset_advice = await self._reset_for_runtime_error(failure, run_state)
                 _raise_escaped_tool_failed(failure, execution, reset_advice=reset_advice)
-                return _runtime_failure_retry(failure, execution, reset_advice=reset_advice)
+                no_clock = self.os_access is None and not _policy_has_clock(self.os_policy)
+                return _runtime_failure_retry(failure, execution, reset_advice=reset_advice, no_clock=no_clock)
             case 'not_stored':
                 # Retrying soon would meet the same refusal, so the run fails with the reason.
                 await run_state.reset()
