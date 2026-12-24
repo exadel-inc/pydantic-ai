@@ -58,11 +58,11 @@ _INLINE_FLAGS = {'python': 'c', 'javascript': 'ep', 'ruby': 'e', 'perl': 'eE', '
 """The flags whose argument is code, by language: `python -c`, `node -e`, `psql -c`, `bash -c`."""
 
 _HEREDOC = re.compile(r'(?<!<)<<(-?)[ \t]*\\?([\'"]?)([A-Za-z_]\w*)\2')
-_LITERAL = re.compile(r'\$\'(?:[^\'\\]|\\.)*\'|\'[^\']*\'|"(?:[^"\\]|\\.)*"|\\.|(?<![^\s;&|(])#[^\n]*\n')
-"""Closed quotes, escaped characters, and whole comment lines, in which `<<` is text."""
+_LITERAL = re.compile(
+    r'\'[^\']*+\'|"(?:[^"\\]|\\.)*+"|\$\'(?:[^\'\\]|\\.)*+\'|\\.|(?<![^\s;&|(])(?:#[^\n]*\n|(?P<open_comment>#)[^\n]*\Z)'
+)
+"""Closed quotes, escaped characters, whole comment lines, and the comment the run ends in, in which `<<` is text."""
 _OPEN_QUOTE_OR_COMMENT = re.compile(r'[\'"]|(?<![^\s;&|(])#')
-_VERSION = re.compile(r'[\d.]+$')
-"""A version suffix on a command name: `python3.12`, `sqlite3`."""
 _SEPARATOR = re.compile(r'[;&|(){}`]|\$\(')
 _TARGET = re.compile(r'(?:>{1,2}|\btee(?:[ \t]+-\w+)*)[ \t]*([^\s<>;&|]+)')
 _INLINE = re.compile(
@@ -138,7 +138,8 @@ def _opened_heredocs(line: str, *, shell: str, start: int) -> Iterator[tuple[str
 
 def _opens_heredoc(before: str) -> bool:
     """Whether a `<<` after `before`, the Bash run so far, is an operator: not in quotes, a comment, or `$((1<<n))`."""
-    code = _LITERAL.sub('', before)
+    # A `#` after a newline is a comment `_OPEN_QUOTE_OR_COMMENT` finds, wherever the comment the run ends in began.
+    code = _LITERAL.sub(lambda literal: '\n#' if literal['open_comment'] else '', before)
     return not _OPEN_QUOTE_OR_COMMENT.search(code) and code.count('((') <= code.count('))')
 
 
@@ -177,7 +178,8 @@ def _reader_language(before: str) -> str | None:
 
 
 def _command_name(word: str) -> str:
-    return _VERSION.sub('', word.rpartition('/')[2])
+    # Drop a version suffix: `python3.12`, `sqlite3`.
+    return word.rpartition('/')[2].rstrip('0123456789.')
 
 
 def _extension_language(path: str) -> str | None:
