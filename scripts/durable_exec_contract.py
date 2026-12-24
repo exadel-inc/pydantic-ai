@@ -67,8 +67,12 @@ merging the base branch in shifts. While the label is off, the label job runs `-
 leaves the label off when the newest marker comment by a user with write access to the repository
 carries the current fingerprint.
 
+The check also flags a `default_factory` field on a class durable engines pickle (`PICKLED`) that a pickle
+from before the field existed lacks, since unpickling skips `__init__`: the class needs
+`__setstate__ = _utils.dataclass_setstate` (`unpickle_gaps` has the rules).
+
 Usage:
-    uv run python scripts/durable_exec_contract.py          # exit 1 if the manifest is stale
+    uv run python scripts/durable_exec_contract.py          # exit 1 if the manifest is stale or a pickle lacks a field
     uv run python scripts/durable_exec_contract.py --write  # regenerate it
     uv run python scripts/durable_exec_contract.py --touched REPO PR BASE_SHA HEAD_SHA
     uv run python scripts/durable_exec_contract.py --fingerprint REPO PR BASE_SHA HEAD_SHA
@@ -139,6 +143,48 @@ _WRITE_PERMISSIONS = frozenset({'admin', 'maintain', 'write'})
 
 # A sign-off is a comment line that is exactly this marker, so a quote of one (`> <!-- ...`) is not.
 _SIGNOFF_MARKER = re.compile(r'<!-- durable-exec-signoff fingerprint=([0-9a-f]{64}) head=([0-9a-f]{40}) -->')
+
+# Core file -> the dataclasses in it that durable engines pickle (DBOS and Prefect journal step results and workflow
+# inputs with `pickle`), or `None` for every public module-level dataclass in it. `unpickle_gaps` has the rules.
+PICKLED: dict[str, frozenset[str] | None] = {
+    'pydantic_ai_slim/pydantic_ai/messages.py': None,
+    'pydantic_ai_slim/pydantic_ai/_deferred.py': None,
+    'pydantic_ai_slim/pydantic_ai/usage.py': None,
+    'pydantic_ai_slim/pydantic_ai/_agent_graph.py': frozenset({'GraphAgentState'}),
+    'pydantic_ai_slim/pydantic_ai/run.py': frozenset({'AgentRunResult'}),
+}
+
+# Core file -> the `default_factory` fields of `PICKLED` classes that every pickle carries, as they predate durable
+# engines. Don't add to it: set `__setstate__ = _utils.dataclass_setstate` on the class instead.
+PICKLED_LEGACY_FIELDS: dict[str, frozenset[str]] = {
+    'pydantic_ai_slim/pydantic_ai/messages.py': frozenset(
+        {
+            'BaseToolCallPart.tool_call_id',
+            'BaseToolReturnPart.timestamp',
+            'BaseToolReturnPart.tool_call_id',
+            'CapabilityLoadDeltaPart.loaded',
+            'CapabilityLoadDeltaPart.unloaded',
+            'CapabilityPart.record_id',
+            'CapabilityPart.rendering',
+            'CapabilityPart.timestamp',
+            'CompactionEndEvent.usage',
+            'DocumentCitationSource.excerpts',
+            # `InstructionDeltaPart.__setstate__` migrates a pickle from before `source` existed.
+            'InstructionDeltaPart.source',
+            'ModelResponse.timestamp',
+            'ModelResponse.usage',
+            'RetryFeedbackPart.timestamp',
+            'RetryPromptPart.timestamp',
+            'RetryPromptPart.tool_call_id',
+            'SystemPromptPart.timestamp',
+            'ToolAvailabilityDeltaPart.tools_added',
+            'UserPromptPart.timestamp',
+            'WebCitationSource.excerpts',
+        }
+    ),
+    'pydantic_ai_slim/pydantic_ai/usage.py': frozenset({'RunUsage.details', 'UsageBase.details'}),
+    'pydantic_ai_slim/pydantic_ai/run.py': frozenset({'AgentRunResult._state'}),
+}
 
 _HUNK_HEADER = re.compile(r'@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@')
 
@@ -967,6 +1013,63 @@ def gates(entry: Mapping[str, Sequence[str]]) -> bool:
     return any(kind != 'annotation_only' for kind in entry['kinds'])
 
 
+def _fills_default_factories(node: ast.ClassDef) -> bool:
+    """Whether the class body's `__setstate__` is or calls `dataclass_setstate`."""
+    for statement in node.body:
+        match statement:
+            case ast.Assign(targets=[ast.Name(id='__setstate__')], value=value):
+                return _last_name(value) == 'dataclass_setstate'
+            case ast.FunctionDef(name='__setstate__'):
+                return any(
+                    isinstance(call, ast.Call) and _last_name(call.func) == 'dataclass_setstate'
+                    for call in ast.walk(statement)
+                )
+            case _:
+                pass
+    return False
+
+
+def unpickle_gaps(root: Path = REPO_ROOT) -> list[str]:
+    """The `default_factory` fields of the classes in `PICKLED` that a pickle from before the field existed lacks.
+
+    Unpickling skips `__init__`, so a field with a plain `default` reads the class attribute, but a `default_factory`
+    field is missing unless `__setstate__` fills it, as `_utils.dataclass_setstate` does. A field in
+    `PICKLED_LEGACY_FIELDS` predates the engines that pickle its class, so every pickle has it.
+    """
+    gaps: list[str] = []
+    for core_file, qualnames in PICKLED.items():
+        classes = {
+            node.name: node
+            for node in ast.parse((root / core_file).read_text(encoding='utf-8')).body
+            if isinstance(node, ast.ClassDef)
+            and any(_last_name(_strip_call(decorator)) == 'dataclass' for decorator in node.decorator_list)
+            and (node.name in qualnames if qualnames is not None else not node.name.startswith('_'))
+        }
+        gaps.extend(
+            f'{core_file}::{name}: not found' for name in sorted((qualnames or frozenset[str]()) - classes.keys())
+        )
+        for name, node in classes.items():
+            if _fills_default_factories(node):
+                continue
+            for statement in node.body:
+                match statement:
+                    case ast.AnnAssign(target=ast.Name(id=field_name), value=ast.Call(func=func, keywords=keywords)):
+                        qualname = f'{name}.{field_name}'
+                        if (
+                            _last_name(func) == 'field'
+                            and any(keyword.arg == 'default_factory' for keyword in keywords)
+                            and qualname not in PICKLED_LEGACY_FIELDS.get(core_file, ())
+                        ):
+                            gaps.append(f'{core_file}::{qualname}')
+                    case _:
+                        pass
+    return gaps
+
+
+def _strip_call(expr: ast.expr) -> ast.expr:
+    return expr.func if isinstance(expr, ast.Call) else expr
+
+
 @dataclass(frozen=True)
 class ChangedFile:
     """A file a pull request changes, as GitHub's `pulls/{number}/files` endpoint lists it."""
@@ -1309,10 +1412,19 @@ def main(argv: Sequence[str] | None = None, *, root: Path = REPO_ROOT, gh: Calla
     if args.write:
         manifest_path.write_text(expected, encoding='utf-8')
         return 0
-    if manifest_path.is_file() and manifest_path.read_text(encoding='utf-8') == expected:
-        return 0
-    print(f'`{MANIFEST_PATH}` is stale; run `uv run python scripts/durable_exec_contract.py --write`', file=sys.stderr)
-    return 1
+    status = 0
+    if not (manifest_path.is_file() and manifest_path.read_text(encoding='utf-8') == expected):
+        print(
+            f'`{MANIFEST_PATH}` is stale; run `uv run python scripts/durable_exec_contract.py --write`', file=sys.stderr
+        )
+        status = 1
+    for gap in unpickle_gaps(root):
+        print(
+            f"{gap}: a durable engine's legacy pickle lacks this `default_factory` field; set", end=' ', file=sys.stderr
+        )
+        print('`__setstate__ = _utils.dataclass_setstate` on the class', file=sys.stderr)
+        status = 1
+    return status
 
 
 if __name__ == '__main__':

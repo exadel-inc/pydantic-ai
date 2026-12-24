@@ -698,7 +698,10 @@ def test_gates_ignores_annotation_only_entries(fixture_repo: Path):
     )
 
 
-def test_main_writes_then_checks_the_manifest(fixture_repo: Path, capsys: pytest.CaptureFixture[str]):
+def test_main_writes_then_checks_the_manifest(
+    fixture_repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(generator, 'PICKLED', {})
     manifest_path = fixture_repo / generator.MANIFEST_PATH
     manifest_path.parent.mkdir(parents=True)
 
@@ -714,4 +717,75 @@ def test_main_writes_then_checks_the_manifest(fixture_repo: Path, capsys: pytest
     assert generator.main([], root=fixture_repo) == 1
     assert capsys.readouterr().err == snapshot(
         '`scripts/durable_exec_contract.json` is stale; run `uv run python scripts/durable_exec_contract.py --write`\n'
+    )
+
+
+def test_unpickle_gaps_flags_a_new_default_factory_field(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+):
+    """A `default_factory` field a legacy pickle lacks is flagged unless `__setstate__` fills it or it predates pickling."""
+    core = tmp_path / 'core.py'
+    core.write_text(
+        textwrap.dedent(
+            """
+            from dataclasses import dataclass, field
+
+            from . import _utils
+
+
+            @dataclass
+            class Part:
+                content: str = ''
+                legacy: list[str] = field(default_factory=list)
+                added: list[str] = field(default_factory=list)
+                plain: list[str] | None = field(default=None)
+
+
+            @dataclass(repr=False)
+            class Filled:
+                added: list[str] = field(default_factory=list)
+
+                __setstate__ = _utils.dataclass_setstate
+
+
+            @dataclass
+            class Migrated:
+                added: list[str] = field(default_factory=list)
+
+                def __setstate__(self, state):
+                    _utils.dataclass_setstate(self, {'added': [], **state})
+
+
+            @dataclass
+            class Custom:
+                added: list[str] = field(default_factory=list)
+
+                def __setstate__(self, state):
+                    self.__dict__.update(state)
+
+
+            @dataclass
+            class _Private:
+                added: list[str] = field(default_factory=list)
+
+
+            class NotADataclass:
+                added: list[str] = field(default_factory=list)
+            """
+        ),
+        encoding='utf-8',
+    )
+    monkeypatch.setattr(generator, 'PICKLED', {'core.py': None})
+    monkeypatch.setattr(generator, 'PICKLED_LEGACY_FIELDS', {'core.py': frozenset({'Part.legacy'})})
+    assert generator.unpickle_gaps(tmp_path) == snapshot(['core.py::Part.added', 'core.py::Custom.added'])
+
+    monkeypatch.setattr(generator, 'PICKLED', {'core.py': frozenset({'Filled', 'Gone'})})
+    assert generator.unpickle_gaps(tmp_path) == snapshot(['core.py::Gone: not found'])
+
+    monkeypatch.setattr(generator, 'PICKLED', {'core.py': frozenset({'Custom'})})
+    monkeypatch.setattr(generator, 'MANIFEST_PATH', 'manifest.json')
+    (tmp_path / 'manifest.json').write_text(generator.render_manifest({}), encoding='utf-8')
+    assert generator.main([], root=tmp_path) == 1
+    assert capsys.readouterr().err == snapshot(
+        "core.py::Custom.added: a durable engine's legacy pickle lacks this `default_factory` field; set `__setstate__ = _utils.dataclass_setstate` on the class\n"
     )
