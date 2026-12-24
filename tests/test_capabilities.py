@@ -10,7 +10,7 @@ import uuid
 from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from traceback import extract_tb
-from typing import Any, cast
+from typing import Any, cast, get_args
 
 import anyio
 import pytest
@@ -160,6 +160,12 @@ def test_abstract_capability_get_model_settings_default():
     cap = PlainCap()
     assert cap.get_model_settings() is None
     assert cap.get_description() is None
+
+
+def test_node_hook_type_aliases_are_subscriptable_at_runtime():
+    """`AgentNode[Any]` and friends work in annotations evaluated at runtime (no `from __future__ import annotations`)."""
+    for alias in (AgentNode, NodeResult, WrapNodeRunHandler):
+        assert get_args(alias[Any]) == (Any,)
 
 
 async def test_abstract_capability_description_field_is_optional_in_deferred_catalog() -> None:
