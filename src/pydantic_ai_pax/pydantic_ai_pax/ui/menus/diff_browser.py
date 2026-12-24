@@ -128,7 +128,7 @@ def _safe_with_spans(text: str, *, trailing_cr: bool = False) -> tuple[str, tupl
             spans.append((pos, pos + len(escaped)))
             pos += len(escaped)
         elif not ch.isprintable():
-            escaped = f'\\x{ord(ch):02x}'
+            escaped = terminal_text(ch, keep='')
             parts.append(escaped)
             spans.append((pos, pos + len(escaped)))
             pos += len(escaped)

@@ -249,8 +249,12 @@ async def test_a_settled_task_shows_the_history_and_usage_its_owner_saved(tmp_pa
 def test_transcript_blocks_escape_terminal_control_and_show_the_directory() -> None:
     record = task()
     record.working_directory = '/policy'
-    record.messages = [ModelResponse(parts=[TextPart('safe\x1b[2Jtext')])]
-    assert transcript_blocks(record) == ['*Directory: /policy*', '> inspect a', 'safe\\x1b[2Jtext']
+    record.messages = [ModelResponse(parts=[TextPart('safe\x1b[2Jtext \u202e2e \U000e0001')])]
+    assert transcript_blocks(record) == [
+        '*Directory: /policy*',
+        '> inspect a',
+        'safe\\x1b[2Jtext \\u202e2e \\U000e0001',
+    ]
 
 
 def test_tool_call_arguments_stay_literal_in_the_transcript() -> None:

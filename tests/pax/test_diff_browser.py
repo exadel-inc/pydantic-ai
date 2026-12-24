@@ -1511,13 +1511,14 @@ def test_bracketed_paste_inserts_in_inputs_and_drops_in_browse(tmp_path: Path) -
 def test_escaped_characters_render_distinctly_from_literal_text(tmp_path: Path) -> None:
     """Substituted escapes (`\\xa0`, `\\u{200b}`) render with distinct ANSI styling from literal escape text."""
     ambiguous_diff, _ = parse_unified_diff(
-        '--- a/check.py\n+++ b/check.py\n@@ -1,4 +1,4 @@\n'
+        '--- a/check.py\n+++ b/check.py\n@@ -1,5 +1,5 @@\n'
         '-a = "\\xa0"\n+a = "\xa0"\n'
         '-b = "\\u{200b}"\n+b = "\u200b"\n'
         '-c = "cr"\n+c = "cr"\r\n'
         '-d = "cr\u240d"\n+d = "cr\u240d!"\n'
+        '-e = "pua"\n+e = "\ue000"\n'
     )
-    ambiguous_file = ReviewedFile(path='check.py', status='M', added=4, removed=4, lines=ambiguous_diff)
+    ambiguous_file = ReviewedFile(path='check.py', status='M', added=5, removed=5, lines=ambiguous_diff)
     bundle = ReviewBundle(
         repo_root=tmp_path,
         all=DiffSnapshot(scope='all', files=(ambiguous_file,), base='main'),
@@ -1543,6 +1544,9 @@ def test_escaped_characters_render_distinctly_from_literal_text(tmp_path: Path) 
     assert [reversed_text(row) for row in zwsp_rows] == ['', r'\u{200b}']
     assert reversed_text(cr_marker_rows[0]) == '\u240d'
     assert reversed_text(cr_literal_rows[0]) == ''
+    # A code point above 0xFF escapes as `\\uNNNN`, not an ambiguous `\\xNNNN`.
+    pua_rows = [line for line in frame if 'e = "\\ue000"' in Text.from_ansi(line).plain]
+    assert [reversed_text(row) for row in pua_rows] == [r'\ue000']
 
 
 async def test_cross_repo_session_delete_removes_checkpoint_ref(tmp_path: Path) -> None:
