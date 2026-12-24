@@ -12,6 +12,7 @@ import copy
 import difflib
 import glob
 import inspect
+import shlex
 import unicodedata
 from collections.abc import Awaitable, Callable, Generator, Sequence
 from contextlib import contextmanager
@@ -48,13 +49,17 @@ from pydantic_ai_harness.deny_unanswered import DenyUnanswered
 from pydantic_ai_harness.permissions import (
     DEFAULT_ASK_COMMANDS,
     Approver,
+    PermissionAction,
     PermissionDecision,
     PermissionMode,
     PermissionRequest,
+    PermissionRule,
     Permissions,
+    ProtectedMatch,
     ask_permissions,
     permission_requests,
 )
+from pydantic_ai_harness.permissions._rules import command_matches, command_segments
 from pydantic_ai_harness.plan_mode import PlanApprover, ask_plan_approval, plan_approval_requests, plan_mode_guards
 from pydantic_ai_harness.sub_agents import SELF_AGENT_NAME, SubAgents
 from pydantic_ai_pax.cli.command_context import CommandContext
@@ -99,8 +104,6 @@ PROTECTED_COMMANDS = (
             'plugins remove',
         )
     ),
-    # It can set `core.hooksPath`, which points a repository's hooks at any folder, without naming `.git/config`.
-    'git config',
     # They set config, such as an alias that runs `git config`, from an argument or the environment.
     'git --config-env',
     'GIT_CONFIG_COUNT',
@@ -113,7 +116,14 @@ PROTECTED_COMMANDS = (
     'git apply --unsafe-paths',
 )
 """The `pax` subcommands that change its settings, and the `git` commands that change hooks or remotes without naming
-`.git/config`, which ask outside `full` like a write to them."""
+`.git/config`, which ask outside `full` like a write to them; a `git config` that can write asks too: see `PaxPermissions`."""
+
+_GIT_CONFIG = (PermissionRule[None]('ask', command='git config'),)
+_GIT_CONFIG_READS = frozenset({'--get', '--get-all', '--get-regexp', '--list', '-l'})
+_GIT_CONFIG_FLAGS = frozenset(
+    {'--global', '--system', '--local', '--worktree', '--show-origin', '--show-scope', '--name-only', '--null', '-z'}
+)
+_GIT_CONFIG_FILES = frozenset({'-f', '--file', '--blob'})
 TOOL_UNANSWERED = (
     'No one could be asked to approve it here; it runs without asking under /permissions full with plan mode off.'
 )
@@ -170,6 +180,50 @@ def protected_paths(store: SettingsStore | None = None) -> tuple[str, ...]:
     return tuple(dict.fromkeys(patterns))
 
 
+def _reads_git_config(words: list[str]) -> bool:
+    """Whether `words` are a `git config` that can only read, such as `git -C x config --get user.email`.
+
+    Its subcommands `get` and `list`, or its options without a write: one of `_GIT_CONFIG_READS`, or a key alone.
+    Any word it does not know, such as a value after the key, `--unset`, or `git -c`, counts as a write.
+    """
+    while words[1:3] and words[1] == '-C':
+        words = [words[0], *words[3:]]
+    if words[:2] != ['git', 'config']:
+        return False
+    args = words[2:]
+    if args[:1] in (['get'], ['list']):
+        return True
+    counts = _git_config_counts(args)
+    return counts is not None and (counts[0] == 1 or counts == (0, 1))
+
+
+def _git_config_counts(args: list[str]) -> tuple[int, int] | None:
+    """How many of `_GIT_CONFIG_READS` and keys `args` give `git config`, `None` for an option it doesn't know."""
+    reads = keys = 0
+    words = iter(args)
+    for word in words:
+        if word in _GIT_CONFIG_FILES:
+            if next(words, None) is None:
+                return None
+        elif word in _GIT_CONFIG_READS:
+            reads += 1
+        elif not word.startswith('-'):
+            keys += 1
+        elif word not in _GIT_CONFIG_FLAGS and word.partition('=')[0] not in _GIT_CONFIG_FILES:
+            return None
+    return reads, keys
+
+
+def _writes_git_config(command: str, *, posix: bool) -> bool:
+    """Whether `command` runs a `git config` that can write, or one it can't tell apart from such a one."""
+    segments = command_segments(command) if posix else None
+    if segments is not None:
+        command = '; '.join(
+            shlex.join(words) for words, redirected in segments if redirected or not _reads_git_config(words)
+        )
+    return command_matches(_GIT_CONFIG, command, posix=posix)
+
+
 def _spellings(path: Path) -> list[str]:
     """`path` as written and with its links resolved, escaped for a glob."""
     return list(dict.fromkeys(glob.escape(str(form)) for form in (path.absolute(), path.resolve())))
@@ -185,7 +239,7 @@ def session_permissions(
     conversations end with it. It binds the `DenyUnanswered` backstop only to runs no one can be asked in: see
     `unattended_only`.
     """
-    permissions = Permissions[AgentDepsT](
+    permissions = PaxPermissions[AgentDepsT](
         lambda ctx: mode(),
         ask_commands=ASK_COMMANDS,
         protected_paths=protected_paths(store),
@@ -196,6 +250,23 @@ def session_permissions(
         DenyUnansweredInSession[AgentDepsT](),
         KeepDelegatesChecked[AgentDepsT](permissions=permissions),
     )
+
+
+class PaxPermissions(Permissions[AgentDepsT]):
+    """`Permissions` that also holds, like a `protected_commands` one, a `git config` that can write.
+
+    It can set `core.hooksPath`, which points a repository's hooks at any folder, without naming `.git/config`;
+    a read, such as `git config --get user.email`, runs like other read-only commands.
+    """
+
+    async def _protects(
+        self, ctx: RunContext[AgentDepsT], subject: tuple[PermissionAction, str], *, posix: bool
+    ) -> tuple[ProtectedMatch, ...] | None:
+        found = await super()._protects(ctx, subject, posix=posix)
+        action, text = subject
+        if found is None and action == 'command' and _writes_git_config(text, posix=posix):
+            return ()
+        return found
 
 
 @dataclass(kw_only=True)
