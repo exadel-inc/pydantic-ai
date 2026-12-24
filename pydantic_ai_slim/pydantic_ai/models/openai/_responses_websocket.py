@@ -13,7 +13,6 @@ from openai import APIError, AsyncOpenAI, Omit
 from openai.resources.responses.responses import AsyncResponsesConnection
 from openai.types.responses import (
     ResponseCompletedEvent,
-    ResponseErrorEvent,
     ResponseFailedEvent,
     ResponseIncompleteEvent,
     ResponseStreamEvent,
@@ -34,6 +33,7 @@ from ...exceptions import (
     ModelTimeoutError,
     UnexpectedModelBehavior,
 )
+from ._errors import response_error
 
 
 class ConnectionOptions(WebSocketConnectionOptions):
@@ -368,13 +368,10 @@ class ResponsesWebSocketStream:
             self.lane.latest_response_id = None
             error = event.error
             if event.status is None:
-                # The response parser raises this as it does an error in an HTTP stream.
-                return ResponseErrorEvent(
-                    type='error',
-                    code=error.code,
-                    message=error.message,
-                    param=error.param,
-                    sequence_number=event.sequence_number or 0,
+                # An error in the stream, raised as the response parser raises one in an HTTP stream, but with the
+                # error `type` the frame carries and an HTTP stream's `ResponseErrorEvent` has no field for.
+                raise response_error(
+                    self.websocket.model_name, error.code, error.message, error_type=error.type, in_stream=True
                 )
             raise self.websocket.status_error(
                 status_code=event.status,
