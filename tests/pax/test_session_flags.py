@@ -123,7 +123,7 @@ async def test_launch_options(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
 
     assert not service.chosen
     assert await service.start(resume=saved, session_id=NEW_ID, fork=True) == (
-        f'Resumed saved work ({saved}).\nForked saved work ({saved}) into {NEW_ID}.'
+        f'Resumed "saved work" ({saved}).\nForked saved work ({saved}) into {NEW_ID}.'
     )
     assert session.conversation_id == NEW_ID
     assert service.chosen
@@ -235,7 +235,7 @@ async def test_browser_selection_forks(tmp_path: Path, monkeypatch: pytest.Monke
 
     monkeypatch.setattr(SessionBrowser, 'run', pick)
     assert await service.start(resume='', session_id=NEW_ID, fork=True) == (
-        f'Resumed saved work ({saved}).\nForked saved work ({saved}) into {NEW_ID}.'
+        f'Resumed "saved work" ({saved}).\nForked saved work ({saved}) into {NEW_ID}.'
     )
     assert (session.conversation_id, service.chosen) == (NEW_ID, True)
     copy = await store.get(conversation_id=NEW_ID)

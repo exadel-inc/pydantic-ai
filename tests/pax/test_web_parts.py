@@ -719,7 +719,7 @@ async def test_run_web_serves_until_cancelled(resume: bool, tmp_path: Path, monk
     text = output.getvalue()
     assert len(opened) == 1
     assert 'Web UI running at http://127.0.0.1:' in text and 'Press Ctrl+C to quit.' in text
-    assert ('Resumed Saved' in text) is resume
+    assert ('Resumed "Saved"' in text) is resume
     assert [plugin.enabled for plugin in store.plugins() if plugin.id == 'web'] == ([True] if resume else []), (
         'nothing saved'
     )
@@ -762,7 +762,7 @@ async def test_run_web_works_in_each_sessions_directory(tmp_path: Path, monkeypa
                 while 'New session in' not in output.getvalue():
                     await anyio.sleep(0.01)
             group.cancel_scope.cancel()
-    assert 'Resumed Elsewhere' in output.getvalue()
+    assert 'Resumed "Elsewhere"' in output.getvalue()
     assert f'New session in {launch.resolve()}.' in output.getvalue()
     assert Path.cwd() == launch
 

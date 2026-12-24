@@ -532,6 +532,9 @@ def create_shell(
         )
     )
     commands.register(
+        Command(name='rename', description='Rename the current session: /rename TITLE', handler=sessions.rename_current)
+    )
+    commands.register(
         Command(
             name='keys', description='Manage saved API keys', handler=keys_command, during_turn=True, menu=keys_menu
         )

@@ -136,6 +136,36 @@ async def test_naming_and_browser_renames_retitle_the_current_conversation(
     assert events[-1] == ConversationChanged(conversation_id=session.conversation_id, title='Manual name')
 
 
+async def test_rename_command_retitles_and_saves_the_current_session(tmp_path: Path) -> None:
+    shell = create_shell(
+        Agent(TestModel()),
+        deps=None,
+        plugins=(),
+        usage_limits=None,
+        console=Console(file=StringIO()),
+        settings=None,
+        store=SettingsStore(tmp_path / 'settings.db'),
+        builtin_plugins=[],
+        project=ProjectSettings(),
+        headless=True,
+    )
+    await shell.loader.load_all()
+    try:
+        session = shell.session
+        with pytest.raises(ValueError, match='Usage: /rename TITLE'):
+            await shell.commands.execute_async('/rename')
+        with pytest.raises(ValueError, match='saved after its first message'):
+            await shell.commands.execute_async('/rename Too early')
+        await session.prompt('earlier work')
+        saved = session.conversation_id
+        assert await shell.commands.execute_async('/rename  Parser   fix ') == 'Renamed this session to "Parser fix".'
+        assert session.title == 'Parser fix'
+        await shell.commands.execute_async('/new')
+        assert await shell.commands.execute_async(f'/resume {saved}') == f'Resumed "Parser fix" ({saved}).'
+    finally:
+        await shell.loader.close('exit')
+
+
 async def test_a_title_another_session_queued_reaches_the_session_holding_the_conversation(tmp_path: Path) -> None:
     """A's browser queues the conversation B holds: A's model names it, and B tells its plugins."""
     store = SqliteSessionStore(database=tmp_path / 'sessions.db')
@@ -325,7 +355,7 @@ async def test_plugin_resumes_a_saved_conversation(tmp_path: Path) -> None:
     Resumer.target = saved.conversation_id
     loaded = load_plugin(Resumer, host)
     await loaded.dispatch(SessionStart(agent=session.agent))
-    assert Recorder.seen == [('resumed', saved.conversation_id, f'Resumed earlier work ({saved.conversation_id}).')]
+    assert Recorder.seen == [('resumed', saved.conversation_id, f'Resumed "earlier work" ({saved.conversation_id}).')]
     assert session.messages == saved.messages
     assert events == [ConversationChanged(conversation_id=saved.conversation_id, title='earlier work')]
 
@@ -369,7 +399,7 @@ async def test_a_plugin_command_switching_conversations_clears_the_footer(tmp_pa
         # Titling the current conversation keeps its figures.
         await session.prompt('current work')
         assert shell.status.context_tokens == 90
-        assert 'Resumed earlier work' in await shell.commands.execute_async(f'/switch {saved}')
+        assert 'Resumed "earlier work"' in await shell.commands.execute_async(f'/switch {saved}')
         assert session.conversation_id == saved
         assert (shell.status.context_tokens, shell.status.cost) == (None, None)
     finally:
