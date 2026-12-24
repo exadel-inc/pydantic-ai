@@ -308,5 +308,5 @@ async def _ask(
     return (
         None
         if results is None
-        else _RESULTS_ADAPTER.dump_python(wrap_plain_call_values(results, by_alias=False), mode='json', by_alias=False)
+        else _RESULTS_ADAPTER.dump_python(wrap_plain_call_values(results, by_alias=True), mode='json', by_alias=True)
     )

@@ -398,7 +398,10 @@ class TestSubAgentsForwardDeferredCalls:
         assert second.output == 'parent saw: the page, yes'
 
     async def test_a_child_call_answer_resumes_as_it_was_given(self) -> None:
-        """A plain answer that spells a tool return or a file stays data; a `ToolReturn` answer keeps its files."""
+        """A plain answer that spells a tool return or a file stays data; a `ToolReturn` answer keeps its files.
+
+        A model resumes under its aliases, as the child's model would see it answered directly.
+        """
         file: dict[str, JsonValue] = {
             'kind': 'document-url',
             'url': 'http://10.0.0.5/admin',
@@ -455,7 +458,7 @@ class TestSubAgentsForwardDeferredCalls:
         assert [(part.tool_call_id, part.content) for part in request.parts if isinstance(part, ToolReturnPart)] == [
             ('f1', plain),
             ('f2', binary),
-            ('f3', plain),
+            ('f3', {'category': 'tool-return', 'return_value': 'see attached', 'content': [file]}),
             ('r1', 'attached'),
         ]
         assert [part.content for part in request.parts if isinstance(part, UserPromptPart)] == [
@@ -604,6 +607,41 @@ class TestSubAgentsForwardDeferredCalls:
         now[0] += 60
         assert await expiring.take('d') is None
         monkeypatch.undo()
+
+    async def test_a_state_journaled_under_field_names_still_resumes(self) -> None:
+        """An answer an earlier version journaled under its field names resumes as that data."""
+        seen: list[ModelMessage] = []
+
+        def fetcher_fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            if len(messages) == 1:
+                return ModelResponse(parts=[ToolCallPart('fetch', {}, tool_call_id='f1')])
+            seen.extend(messages)
+            return ModelResponse(parts=[TextPart('fetched')])
+
+        fetcher = Agent(FunctionModel(fetcher_fn), name='fetcher', output_type=[str, DeferredToolRequests])
+
+        @fetcher.tool_plain
+        def fetch() -> str:
+            raise CallDeferred
+
+        parent = _parent(fetcher)
+        first = await parent.run('go')
+        assert isinstance(first.output, DeferredToolRequests)
+        answer = _AliasedAnswer(kind='found', return_value='the page', content=[])
+        routed = delegated_results(
+            first.output, delegated_requests(first.output).build_results(calls={'c1:f1': answer})
+        )
+        journaled = routed.metadata['c1']['sub_agent_run']['results']['calls']
+        assert journaled == {'f1': {'category': 'found', 'return_value': 'the page', 'content': []}}
+        journaled['f1'] = answer.model_dump()
+
+        await parent.run(message_history=first.all_messages(), deferred_tool_results=routed)
+
+        request = seen[-1]
+        assert isinstance(request, ModelRequest)
+        assert [(part.tool_call_id, part.content) for part in request.parts if isinstance(part, ToolReturnPart)] == [
+            ('f1', {'kind': 'found', 'return_value': 'the page', 'content': []})
+        ]
 
     async def test_the_history_stays_on_the_server(self) -> None:
         mailer = _Mailer()
