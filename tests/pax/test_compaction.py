@@ -2204,6 +2204,33 @@ async def test_compact_summarizes_without_the_decision_model() -> None:
     assert any(isinstance(part, CompactionPart) for message in transcript.messages for part in message.parts)
 
 
+@pytest.mark.usefixtures('allow_model_requests')  # Test models send nothing.
+async def test_the_summarization_model_goes_through_the_model_resolver() -> None:
+    """A profile or chain name, which core's `infer_model` doesn't know, writes the summary as the resolver built it."""
+    summarizer = TestModel(custom_output_text='the resolved gist')
+    transcript = Transcript(messages=two_turns(), model=TestModel(custom_output_text='the main gist'))
+
+    async def resolve(name: str) -> Model | str:
+        assert name == 'openai@work:gpt-5-mini'
+        return summarizer
+
+    plugin_host = PluginHost[None](
+        name='compaction',
+        console=Console(file=io.StringIO()),
+        settings={'summarization_model': 'openai@work:gpt-5-mini', 'protected_tokens': 0},
+        conversation=transcript,
+        resolve_model=resolve,
+    )
+    loaded = await load_prepared(CompactionPlugin, plugin_host)
+    compaction = loaded.plugin
+    assert isinstance(compaction, CompactionPlugin)
+    automatic = compaction.chain.fallback_chain[1]
+    assert isinstance(automatic, SummarizingCompaction) and automatic.model is summarizer
+    notice = await loaded.commands.execute_async('/compact')
+    assert notice is not None and notice.startswith('Compacted 4 messages down to 2')
+    assert 'the resolved gist' in str(transcript.messages)
+
+
 async def test_the_saved_context_window_is_each_request_models_profile(tmp_path: Path) -> None:
     """Compaction and the gauge run after it, so they see the saved window over the model's own."""
     store = SettingsStore(tmp_path / 'config.db')
