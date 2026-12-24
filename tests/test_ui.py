@@ -4131,6 +4131,20 @@ def test_messages_builder_copies_parts_it_did_not_make():
     assert builder.last_modified(checkpoint, of_type=ModelResponse) is message
 
 
+def test_messages_builder_last_modified_returns_the_newest_match():
+    """When several messages of `of_type` were added since the checkpoint, the most recent one is returned.
+
+    A unit test: the AG-UI adapter only reaches this when one AG-UI message creates more than one response.
+    """
+    builder = MessagesBuilder()
+    checkpoint = builder.checkpoint()
+    builder.add(TextPart('first'))
+    builder.add(UserPromptPart('question'))
+    builder.add(TextPart('last'))
+
+    assert builder.last_modified(checkpoint, of_type=ModelResponse) is builder.messages[2]
+
+
 KEEPALIVE = ': keepalive\n\n'
 
 # The keepalive tests below aren't VCR tests: a cassette can't exercise idle timing, the pump's cancellation, or
