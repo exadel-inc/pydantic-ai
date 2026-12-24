@@ -334,6 +334,23 @@ async def test_batch_group_holds_the_model_but_no_secrets() -> None:
         assert (await other.batch_encode(_request())).group != group
 
 
+async def test_batch_group_does_not_read_the_platform(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The SDK's platform headers run `uname -p` on a client that hasn't sent a request, and the group drops them anyway."""
+    from pydantic_ai.models._batch_codec import credential_hash
+
+    model = _model(organization='org-1', project='proj-1', default_headers={'X-Tenant': 'tenant'})
+    client = model.client
+    # The group keeps the hash `client.default_headers` gave, so batches stored before still match.
+    expected = credential_hash([client.auth_headers, client.default_headers], client.default_query)
+    platform_headers = Mock(return_value={})
+    monkeypatch.setattr('openai._base_client.platform_headers', platform_headers)
+
+    group = (await model.batch_encode(_request())).group
+
+    platform_headers.assert_not_called()
+    assert json.loads(group)['credential'] == expected
+
+
 async def test_batch_create_refuses_a_different_client_or_model(allow_model_requests: None) -> None:
     first = _model(api_key='first-key')
     request = await first.batch_encode(_request())
