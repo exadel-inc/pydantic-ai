@@ -3083,7 +3083,7 @@ You can also redeclare the plugin with your own settings;
 | `threshold_tokens` | unset | tokens above which the fallback chain runs, in place of `threshold` |
 | `protected_tokens` | `50000` | tokens of the most recent messages never compacted; `reset` keeps the last two messages instead |
 | `context_window` | unset | overrides the catalog when it is wrong or silent for your model |
-| `summarization_model` | unset | a cheaper model to write the summary; unset uses the one in use |
+| `summarization_model` | unset | a cheaper model to write the summary; unset uses the one in use. Resolved as the `model` setting is: a profile (`openai@work:gpt-5-mini`) or a saved chain (`chain:NAME`) works, and saved `/model settings`, sign-ins, plugin providers and `accounts.pool` apply |
 | `background_compaction` | `false` | experimental: write the summary in the background before it is due ([below](#background-compaction-experimental)) |
 | `background_start` | `0.85` | experimental: with `background_compaction`, the fraction of the trigger (`threshold`, or `threshold_tokens` when set) at which the background summary starts |
 | `search_history` | `false` | give the model a tool that searches what compaction dropped from this conversation ([below](#searching-what-compaction-dropped)) |

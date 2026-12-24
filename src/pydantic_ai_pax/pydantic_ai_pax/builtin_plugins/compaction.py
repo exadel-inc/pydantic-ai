@@ -130,7 +130,9 @@ class CompactionSettings(BaseModel):
         description='Context window in tokens, when the catalog is wrong or silent. Unset resolves it from the model.',
     )
     summarization_model: str | None = Field(
-        default=None, description='Model that writes the summary. Unset uses the model running the conversation.'
+        default=None,
+        description='Model that writes the summary, resolved as the `model` setting is: a profile or saved chain '
+        'works too. Unset uses the model running the conversation.',
     )
     background_compaction: bool = Field(
         default=False,
@@ -381,6 +383,7 @@ def build_chain(
     *,
     work_log: WorkLog[None] | None = None,
     judge: Model | None = None,
+    summarization_model: Model | str | None = None,
     explicit: bool = False,
     summarization_capabilities: Sequence[AbstractCapability[None]] = (),
     judge_capabilities: Sequence[AbstractCapability[None]] = (),
@@ -400,6 +403,8 @@ def build_chain(
 
     The `reset` strategy is `ResetCompaction` alone, pointing at `work_log`, the `WorkLog` registered on
     the agent: it calls no model, so no `judge` leads it and no failure of its own falls back to truncation.
+
+    `summarization_model` is `config.summarization_model` as the host's model resolver built it; unset, the raw name.
     """
     fallback_on: tuple[type[Exception], ...] = (ModelAPIError, FallbackExceptionGroup, UsageLimitExceeded)
     if not explicit:
@@ -415,7 +420,7 @@ def build_chain(
     else:
         if config.strategy == 'summarization':
             summarizer = SummarizingCompaction(
-                model=config.summarization_model,
+                model=config.summarization_model if summarization_model is None else summarization_model,
                 keep_tokens=config.protected_tokens,
                 summarization_capabilities=summarization_capabilities,
             )
@@ -575,23 +580,28 @@ class CompactionPlugin(Plugin[CompactionSettings]):
         Bound while the strategy is `reset`, and with another strategy for a conversation an earlier `reset` cleared,
         whose notice still names its tools.
         """
+        self.summarization_model: Model | str | None = settings.summarization_model
+        """`summarization_model` as the host's model resolver built it once `prepare` ran: a profile, chain or pool."""
         self.chain = build_chain(settings, work_log=self.work_log, summarization_capabilities=self._recorder)
 
     async def prepare(self) -> None:
         if self.settings.strategy == 'reset':  # A reset calls no model: no judge leads it.
             return
+        if (name := self.settings.summarization_model) is not None:
+            # Through the resolver, as `run.decision_model` and the `model` setting are.
+            self.summarization_model = await self.host.resolve_model(name)
         try:
             judge = await decision_model(self.host)
         except UserError as exc:  # Compaction keeps working without relevance compaction.
             self.host.warn(f'Relevance compaction is off: {exc}')
-            return
-        if judge is not None:
-            self.chain = build_chain(
-                self.settings,
-                judge=judge,
-                summarization_capabilities=self._recorder,
-                judge_capabilities=self._recorder,
-            )
+            judge = None
+        self.chain = build_chain(
+            self.settings,
+            judge=judge,
+            summarization_model=self.summarization_model,
+            summarization_capabilities=self._recorder,
+            judge_capabilities=self._recorder,
+        )
 
     def get_capabilities(self) -> Sequence[AgentCapability[None]]:
         reset = self.settings.strategy == 'reset'
@@ -817,6 +827,7 @@ class CompactionPlugin(Plugin[CompactionSettings]):
                 chain = build_chain(
                     self.settings.model_copy(update={'protected_tokens': tail}),
                     work_log=self.work_log,
+                    summarization_model=self.summarization_model,
                     explicit=True,
                     summarization_capabilities=self._recorder,
                 )
