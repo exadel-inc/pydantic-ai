@@ -3,16 +3,24 @@
 Where a provider has no channel for something, Pydantic AI says it in prompt text and frames it in a
 tag: a mid-conversation instruction as `<system>`, a tool's file on the user channel as `<tool_result>`.
 A capability that puts its own data into prompt text, such as a memory or a reviewer's feedback, frames
-it the same way, with a tag it registers with [`register_tag`][pydantic_ai.framing.register_tag] and
-renders with [`wrap`][pydantic_ai.framing.wrap], or with [`open_tag`][pydantic_ai.framing.open_tag] and
-[`close_tag`][pydantic_ai.framing.close_tag] around a body that isn't a string.
+it the same way, with a tag it registers with [`register_tag`][pydantic_ai.framing.register_tag].
 
 `<system>` is the one voice tag: it means the application is speaking. Only Pydantic AI renders it, so
 these functions take data tags only: Pydantic AI's own [`DataTag`][pydantic_ai.framing.DataTag]s and
-registered tags. A body you frame with these can't open or close any framing tag, so it can't close your
-frame or forge a `<system>` block. The frames Pydantic AI renders itself send their content as written instead;
-text in them that resembles one of its voice tags gets a note
-([details](../message-history.md#framework-frames-and-content-fidelity)).
+registered tags. Pick the renderer by what should happen to framing tags in the body:
+
+- [`wrap`][pydantic_ai.framing.wrap] escapes them, so a text body can't close your frame or forge a
+  `<system>` block, at the cost of not going out byte for byte. Use it for a text body by default.
+- [`open_tag`][pydantic_ai.framing.open_tag] and [`close_tag`][pydantic_ai.framing.close_tag] render just
+  the tags, and you put the body between them as written: nothing in it is escaped, so a text body that
+  contains `</tag>` can close the frame early. Use them for a body that isn't a string, such as a file, or
+  for text that must reach the model exactly as written, as Pydantic AI's own frames do.
+
+The frames Pydantic AI renders itself send their content as written and, instead of escaping, give text
+in them that resembles one of its frames a note saying whose it is
+([details](../message-history.md#framework-frames-and-content-fidelity)). A capability that wants the same
+for something it tells the model mid-conversation defines a
+[capability part](../capabilities/custom.md#capability-parts) rather than framing it with these functions.
 
 See [Framing data in prompt text](../capabilities/custom.md#framing-data-in-prompt-text).
 """
@@ -44,7 +52,9 @@ def wrap(tag: DataTag | RegisteredTag, body: str, /, **attrs: str | None) -> str
 
     The `<` of every opening or closing framing tag in `body`, `<system>` included, is escaped, as by
     [`neutralize_tags`][pydantic_ai.framing.neutralize_tags]. The rest of the body goes in exactly as
-    written.
+    written. This is the renderer for a text body; to send text with its framing tags as written, put it
+    between [`open_tag`][pydantic_ai.framing.open_tag] and [`close_tag`][pydantic_ai.framing.close_tag]
+    instead.
 
     Attributes are rendered as by [`open_tag`][pydantic_ai.framing.open_tag]: names must be lowercase
     snake_case (other names the looser earlier rule took are deprecated), values are HTML-escaped,
@@ -76,10 +86,12 @@ def wrap(tag: DataTag | RegisteredTag, body: str, /, **attrs: str | None) -> str
 
 
 def open_tag(tag: DataTag | RegisteredTag, /, **attrs: str | None) -> str:
-    """Render the opening data tag `tag`, for a frame whose body isn't a string, such as a file.
+    """Render the opening data tag `tag`, for a frame whose body goes in as written.
 
     Put the body between this and [`close_tag`][pydantic_ai.framing.close_tag] yourself; nothing in it is
-    escaped, so a text body goes through [`wrap`][pydantic_ai.framing.wrap] instead. Attribute names
+    escaped. Use it for a body that isn't a string, such as a file, or for text that must reach the model
+    byte for byte. A text body that contains the closing tag ends the frame early there, so for text that
+    needn't go out as written, use [`wrap`][pydantic_ai.framing.wrap], which escapes it. Attribute names
     must be lowercase snake_case, like `tool_name` (other names the looser earlier rule took are
     deprecated); values are HTML-escaped, attributes whose value is `None` are left off, and the rest
     keep the order they're given in, so the same call always renders the same bytes.
@@ -92,6 +104,8 @@ def open_tag(tag: DataTag | RegisteredTag, /, **attrs: str | None) -> str:
     content = [open_tag('tool_result', tool_name='screenshot'), image, close_tag('tool_result')]
     print(content[0], content[2])
     #> <tool_result tool_name="screenshot"> </tool_result>
+    print(open_tag('tool_result') + 'done</tool_result>' + close_tag('tool_result'))
+    #> <tool_result>done</tool_result></tool_result>
     ```
 
     Args:
