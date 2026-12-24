@@ -353,6 +353,8 @@ When an MCP server reports a tool error, [`MCPToolset`][pydantic_ai.mcp.MCPTools
 
 Structured error content is serialized as JSON in the model-visible message for both `'retry'` and `'failed'`, so retryability hints and other machine-readable details remain available to the model. Protocol and transport errors are not reported as completed failed tool calls.
 
+If a Streamable HTTP server has dropped the session (it answers HTTP 404 for the `Mcp-Session-Id`, which the MCP SDK reports as `Session terminated`, for example after a restart or an idle expiry), the toolset opens a new session and sends the tool call once more, as the [MCP spec](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports#session-management) requires. If the new session is dropped too, the error propagates instead of asking the model to retry, since the model can't fix it.
+
 This is the MCP equivalent of the [tool retry](../tools-advanced.md#tool-retries) vs [failed tool result](../tools-advanced.md#tool-failed) distinction in local tool code.
 
 ## Tool prefixes to avoid naming conflicts

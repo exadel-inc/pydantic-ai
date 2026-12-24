@@ -1703,7 +1703,8 @@ class MCPToolset(AbstractToolset[AgentDepsT]):
             ModelRetry: If a completed tool error occurs with `tool_error_behavior='retry'` (the default), or
                 if a protocol-level `McpError` occurs and `tool_error_behavior` is not `'error'`.
             fastmcp.exceptions.ToolError or the MCP SDK's McpError: If an error occurs and
-                `tool_error_behavior='error'`.
+                `tool_error_behavior='error'`, or if the server drops the session again after the
+                toolset opened a new one for a call whose session the server had dropped.
             ToolFailed: If a completed tool error occurs and `tool_error_behavior='failed'`.
             UserError: If `use_task=True` and the FastMCP 4 client negotiated a legacy protocol
                 session, which has no task path.
@@ -1712,21 +1713,42 @@ class MCPToolset(AbstractToolset[AgentDepsT]):
         result = await self._call_tool_checked(name, args, metadata=metadata, use_task=use_task)
         return _map_mcp_call_tool_result(result)
 
+    async def _call_tool_reopening_dropped_session(
+        self, name: str, args: dict[str, Any], metadata: dict[str, Any] | None, use_task: bool
+    ) -> CallToolResult:
+        """Call a tool, opening a new session and calling once more if the server dropped the session.
+
+        The MCP spec says a client that gets HTTP 404 for its `Mcp-Session-Id` MUST start a new session.
+        """
+
+        async def call() -> CallToolResult:
+            if use_task:
+                return await self._call_tool_as_task(name, args, metadata)
+            return await self.client.call_tool(
+                name=name, arguments=args, meta=metadata, raise_on_error=self.tool_error_behavior == 'error'
+            )
+
+        session = self._exit_stack
+        try:
+            return await call()
+        except McpError as e:
+            if session is None or not _is_session_terminated(e):
+                raise
+        async with self._enter_lock:
+            # A concurrent call may already have replaced the dropped session.
+            if self._exit_stack is session:  # pragma: no branch
+                self._exit_stack = None
+                await session.aclose()
+                await self._open_session()
+        return await call()
+
     async def _call_tool_checked(
         self, name: str, args: dict[str, Any], *, metadata: dict[str, Any] | None, use_task: bool
     ) -> CallToolResult:
         """Call a tool and return its successful result, raising per `tool_error_behavior` otherwise."""
         async with self._connected():
             try:
-                if use_task:
-                    result = await self._call_tool_as_task(name, args, metadata)
-                else:
-                    result = await self.client.call_tool(
-                        name=name,
-                        arguments=args,
-                        meta=metadata,
-                        raise_on_error=self.tool_error_behavior == 'error',
-                    )
+                result = await self._call_tool_reopening_dropped_session(name, args, metadata, use_task)
             except ToolError as e:
                 if self.tool_error_behavior == 'error':
                     raise
@@ -1737,7 +1759,8 @@ class MCPToolset(AbstractToolset[AgentDepsT]):
                 # handler above nor the `ExceptionGroup` handler below, so without this it escapes
                 # the toolset and crashes the run. Treat it like the grouped protocol-error case:
                 # always recoverable, so even `tool_error_behavior='failed'` keeps it a `ModelRetry`.
-                if self.tool_error_behavior == 'error':
+                # A session the server dropped again right after reopening it is not something the model can fix.
+                if self.tool_error_behavior == 'error' or _is_session_terminated(e):
                     raise
                 _raise_mcp_tool_error(str(e), 'retry', cause=e)
             except _utils.BaseExceptionGroup as eg:
@@ -2356,6 +2379,11 @@ def _call_tool_result_to_wire(result: CallToolResult) -> dict[str, Any]:
         wire['_meta'] = result.meta
     wire['isError'] = result.is_error
     return wire
+
+
+def _is_session_terminated(error: McpError) -> bool:
+    """Whether the MCP SDK reported that the server answered HTTP 404 for the client's session."""
+    return error.error.message == 'Session terminated'
 
 
 def _map_mcp_call_tool_result(result: CallToolResult, *, prefer_structured: bool = False) -> Any:

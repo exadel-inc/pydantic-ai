@@ -2275,6 +2275,85 @@ A later <pyai:context> element with the same id replaces the earlier one and sta
             with pytest.raises(McpError, match='bare protocol error'):
                 await toolset.call_tool('echo', {'message': 'hi'}, run_context, tools['echo'])
 
+    @pytest.mark.skipif(not _mcp_compat.MCP_SDK_V2, reason='the legacy-fallback server below speaks the SDK v2 wire')
+    @pytest.mark.parametrize('server_keeps_dropping', [False, True])
+    async def test_call_tool_opens_a_new_session_when_the_server_dropped_it(
+        self, run_context: RunContext, server_keeps_dropping: bool
+    ):
+        """A streamable-HTTP server answers 404 for a session it dropped, which the MCP SDK reports as
+        `McpError('Session terminated')`. The spec says the client must then open a new session, so the
+        toolset reopens it and sends the call once more; a second loss is not something the model can
+        fix, so it propagates instead of becoming a `ModelRetry`.
+        """
+
+        class SessionDroppingServer:
+            """Speaks the stateful protocol (no `server/discover`) and answers 404 for each session it dropped."""
+
+            def __init__(self, app: ASGIApp) -> None:
+                self.app = app
+                self.dropped: set[str] = set()
+                self.methods: list[str] = []
+
+            async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+                body = b''
+                more_body = True
+                while more_body:
+                    message = await receive()
+                    body += message.get('body', b'')
+                    more_body = message.get('more_body', False)
+                method = json.loads(body).get('method') if body else None
+                session_id = dict(scope['headers']).get(b'mcp-session-id', b'').decode()
+                if method:
+                    self.methods.append(method)
+                if scope['method'] == 'GET':
+                    # No standalone SSE stream: `ASGITransport` buffers a response, so one would never end.
+                    await Response(status_code=405)(scope, receive, send)
+                    return
+                if method == 'server/discover' or session_id in self.dropped:
+                    await Response(status_code=404)(scope, receive, send)
+                    return
+                if self.methods.count('tools/call') == 1 or (
+                    server_keeps_dropping and method == 'notifications/initialized' and 'tools/call' in self.methods
+                ):
+                    # Drop the session after the first call (and, if it keeps dropping, each new one as it opens):
+                    # every later request on it is answered 404.
+                    self.dropped.add(session_id)
+
+                replayed = False
+
+                async def replay() -> Any:
+                    nonlocal replayed
+                    if replayed:
+                        return await receive()
+                    replayed = True
+                    return {'type': 'http.request', 'body': body, 'more_body': False}
+
+                await self.app(scope, replay, send)
+
+        server: FastMCP[None] = FastMCP('session_server')
+
+        @server.tool
+        async def echo(text: str) -> str:
+            return text
+
+        app = server.http_app(json_response=True)
+        dropping_app = SessionDroppingServer(app)
+        client = httpx2.AsyncClient(transport=httpx2.ASGITransport(app=dropping_app))
+        toolset = MCPToolset('http://testserver/mcp', http_client=client, tool_error_behavior='failed')
+        try:
+            async with app.router.lifespan_context(app), toolset:
+                tools = await toolset.get_tools(run_context)
+                assert await toolset.call_tool('echo', {'text': 'one'}, run_context, tools['echo']) == 'one'
+                if server_keeps_dropping:
+                    with pytest.raises(McpError, match='Session terminated'):
+                        await toolset.call_tool('echo', {'text': 'two'}, run_context, tools['echo'])
+                else:
+                    assert await toolset.call_tool('echo', {'text': 'two'}, run_context, tools['echo']) == 'two'
+                    assert await toolset.call_tool('echo', {'text': 'three'}, run_context, tools['echo']) == 'three'
+        finally:
+            await client.aclose()
+        assert dropping_app.methods.count('initialize') == 2
+
     async def test_process_tool_call_hook_runs(self, fastmcp_server: FastMCP[None], run_context: RunContext):
         seen: list[tuple[str, dict[str, Any]]] = []
 
