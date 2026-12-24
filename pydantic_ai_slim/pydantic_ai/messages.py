@@ -5668,6 +5668,19 @@ class CapabilityPart:
             # Registration checked a registered kind's name; an unknown part's comes from history or whoever built it.
             _check_instruction_kind_tag(owner, self.kind)
         self._check_voice(owner)
+        self._check_attributes(owner)
+
+    def _check_attributes(self, owner: str) -> None:
+        """Raise unless every attribute the rendering names is a field of the kind holding a string or an integer."""
+        cls = type(self)
+        if cls._registered_kind is not None:
+            # A stored rendering can name a field the kind has since dropped, which would otherwise render as nothing.
+            declared = {f.name for f in dataclasses.fields(self)} - _CAPABILITY_PART_ENVELOPE_FIELDS
+            if missing := [name for name in self.rendering.attributes if name not in declared]:
+                raise UserError(
+                    f'{owner} renders {", ".join(map(repr, missing))} as attributes, but `{cls.__qualname__}` '
+                    'declares no such field.'
+                )
         for name in self.rendering.attributes:
             value = self._attribute_value(name)
             if value is not None and (not isinstance(value, str | int) or isinstance(value, bool)):
@@ -5759,7 +5772,7 @@ class CapabilityPart:
     def _attribute_value(self, name: str) -> object:
         """The value of the typed field `name`, which the part renders as an attribute."""
         # A kind's fields aren't statically known here, and `rendering.attributes` was checked against them.
-        return getattr(self, name, None)
+        return getattr(self, name)
 
     def _rendered_attributes(self) -> dict[str, str | None]:
         """The attributes this part's frame carries, in their declared order: `None` leaves one off."""
