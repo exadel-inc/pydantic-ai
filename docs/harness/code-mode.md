@@ -226,7 +226,7 @@ Printed output over 10 MiB makes `run_code` return a model retry.
 
 ### Resource limits
 
-`resource_limits` defaults to 30 seconds of execution time per snippet (`max_duration_seconds`) and a 256 MiB heap. Time spent awaiting nested tools doesn't count. A snippet that runs out of time is stopped and its session reset, losing variables, imports, and definitions; the model retry says so and lists the nested calls already made.
+`resource_limits` defaults to 30 seconds of execution time per snippet (`max_duration_seconds`) and a 256 MiB heap. Time spent awaiting nested tools doesn't count. A snippet that runs out of time is stopped and the session goes back to how it was before that call: earlier variables, imports, and definitions are kept, and only what that call did is lost. The model retry says so and lists the nested calls already made. To restore it, `run_code` dumps the session before each call after the first. Under durable execution, or when the dump is over 16 MiB, the session is reset instead, losing all its state, and the retry says so.
 
 Other limits:
 
@@ -557,7 +557,7 @@ Pool creation, connection, and session checkout errors (bad credentials, an inva
 Errors the model can act on are returned as model retries:
 
 - Syntax, type, and ordinary runtime errors include the sandbox's diagnostic.
-- Execution time limits, including a pool's `request_timeout` and a remote `turn_timeout`, reset the session and ask for less work per call.
+- Execution time limits, including a pool's `request_timeout` and a remote `turn_timeout`, restore the session from before the call (or reset it, as [Resource limits](#resource-limits) describes) and ask for less work per call.
 - Remote `session_timeout` and `idle_timeout` errors explain that the session ended and state is lost.
 - A sandbox memory-limit error, or a `MemoryError` without a traceback, resets the session and asks the model to use less memory, for example with smaller batches; other `MemoryError`s from the snippet or a nested tool keep it. Errors indistinguishable from a memory-limit failure also reset it, since Monty doesn't guarantee heap integrity after the limit fires, even if the worker survives. So does exceeding the 10 MiB printed-output cap, which Monty reports with the same diagnostic.
 - A worker crash, lost connection, or unexpected execution failure reports the session reset. Remote host-side error details, which can contain pool URLs or credentials, are left out of model retries; the original exception stays the retry's cause.

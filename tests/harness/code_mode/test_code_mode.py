@@ -1049,14 +1049,40 @@ class TestCodeMode:
         with pytest.raises(UserError, match='`max_suspensions` must be an integer of at least 1'):
             await wrapper.__aenter__()
 
-    async def test_duration_exhaustion_resets_the_session(self) -> None:
-        """A snippet stopped at `max_duration_seconds` resets the session and tells the model so.
+    async def test_duration_exhaustion_restores_the_session_from_before_the_call(self) -> None:
+        """A snippet stopped at `max_duration_seconds` loses only its own work, not the session.
 
         Monty leaves no guarantees about a heap a time limit interrupted, so the session is not fed
-        again. Detection matches Monty's rendered timeout text, so this drives a real timeout rather
-        than a fixed string: if Monty rewords the message, this test fails instead of the reset
-        quietly disappearing.
+        again: it is replaced by a dump taken before the call. Detection matches Monty's rendered
+        timeout text, so this drives a real timeout rather than a fixed string: if Monty rewords the
+        message, this test fails instead of the restore quietly disappearing.
         """
+        wrapper = CodeMode[object](resource_limits={'max_duration_seconds': 0.3}).get_wrapper_toolset(
+            _build_function_toolset(add)
+        )
+        assert isinstance(wrapper, CodeModeToolset)
+        ctx = await build_ctx(None, wrapper)
+        tools = await wrapper.get_tools(ctx)
+        await wrapper.call_tool('run_code', {'code': 'import math\nsaved = 42'}, ctx, tools['run_code'])
+        spend_it = 'lost = 1\ny = 0\nfor i in range(100_000_000):\n    y += i\ny'
+
+        with pytest.raises(ModelRetry) as exc_info:
+            await wrapper.call_tool('run_code', {'code': spend_it}, ctx, tools['run_code'])
+        message = exc_info.value.message
+        assert 'restored to how it was before this call' in message
+        assert 'session was reset' not in message
+
+        # The next snippet has a full allowance and the earlier state, but nothing the stopped call did.
+        result = await wrapper.call_tool('run_code', {'code': 'math.floor(saved + 0.5)'}, ctx, tools['run_code'])
+        assert result.return_value == 42
+        with pytest.raises(ModelRetry, match="name 'lost' is not defined"):
+            await wrapper.call_tool('run_code', {'code': 'lost'}, ctx, tools['run_code'])
+
+    async def test_duration_exhaustion_resets_a_session_too_large_to_snapshot(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A session whose dump is over the snapshot cap is not kept, so a timeout resets it and says so."""
+        monkeypatch.setattr('pydantic_ai_harness.code_mode._toolset._TIMEOUT_SNAPSHOT_MAX_BYTES', 0)
         wrapper = CodeMode[object](resource_limits={'max_duration_seconds': 0.3}).get_wrapper_toolset(
             _build_function_toolset(add)
         )
@@ -4014,8 +4040,10 @@ class TestCodeMode:
         assert unwound.is_set()
         assert extra_cancels == 0, f'cancelled scope must not re-cancel dispatched work, got {extra_cancels} re-cancels'
 
-    async def test_worker_crash_becomes_model_retry_and_resets_state(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """A `MontyCrashedError` (worker death) becomes a retry with the session reset.
+    async def test_worker_timeout_crash_becomes_model_retry_and_restores_state(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A `MontyCrashedError` (worker death) at the time limit becomes a retry with the session from before the call.
 
         A tiny `request_timeout` plus an infinite loop kills the worker for real, so the
         crash surfaces from the live execution path rather than an injected stub.
@@ -4037,10 +4065,13 @@ class TestCodeMode:
             )
         # The crash leaves no traceback, so the retry is the only record of the call that ran.
         assert "add({'a': 1, 'b': 2}) returned 3" in exc_info.value.message
-        # The reset is observable: the next call is a fresh REPL, so the type checker
-        # rejects the name assigned before the crash.
-        with pytest.raises(ModelRetry, match='Type error in code'):
-            await wrapper.call_tool('run_code', {'code': 'x'}, ctx, run_code)
+        # A fresh worker takes the session from before the call: the earlier name is still defined,
+        # and the one the crashed call assigned is not.
+        assert 'restored to how it was before this call' in exc_info.value.message
+        result = await wrapper.call_tool('run_code', {'code': 'x'}, ctx, run_code)
+        assert result.return_value == 1
+        with pytest.raises(ModelRetry, match="name 'r' is not defined"):
+            await wrapper.call_tool('run_code', {'code': 'r'}, ctx, run_code)
 
     # ---------------------------------------------------------------------------
     # Sequential tool resolution

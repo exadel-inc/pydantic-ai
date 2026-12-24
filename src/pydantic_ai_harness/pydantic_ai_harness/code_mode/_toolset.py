@@ -78,6 +78,7 @@ from pydantic_ai_harness._monty_exec import (
     TurnComplete,
     TurnFeed,
     WorkerFailure,
+    call_monty,
     check_monty_sandbox,
     in_durable_task_orchestration,
     in_temporal_workflow,
@@ -975,6 +976,17 @@ _TIME_LIMIT_MESSAGE = (
     'The code ran longer than its time limit and was stopped, so the session was reset. '
     'Re-run any imports, recreate any state you need, and make the code do less work per call.'
 )
+_TIME_LIMIT_RESTORED_MESSAGE = (
+    'The code ran longer than its time limit and was stopped. The session was restored to how it was before '
+    'this call: imports and variables from earlier calls are still defined, but nothing this call did to the '
+    'session was kept. Make the code do less work per call.'
+)
+_TIMEOUT_SNAPSHOT_MAX_BYTES = 16 * 1024 * 1024
+"""The largest session dump `run_code` keeps before a call to restore after a timeout; a larger session resets."""
+
+_RestoreSession: TypeAlias = Callable[[], Awaitable[bool]]
+"""Restores the session a feed started from into a fresh one, returning whether it could."""
+
 # The REPL keeps state between snippets, so each retry says what the reset lost.
 _WORKER_FAILURE_ADVICE: dict[WorkerFailure, str] = {
     'time_limit': _TIME_LIMIT_MESSAGE,
@@ -1684,6 +1696,7 @@ class CodeModeToolset(WrapperToolset[AgentDepsT]):
         execution: RunCodeExecution,
         *,
         fresh_repl: bool,
+        restore: _RestoreSession | None,
     ) -> MontyComplete | TurnComplete:
         """Run the snippet from `start`, turning a failure into the retry the model sees."""
         try:
@@ -1695,7 +1708,7 @@ class CodeModeToolset(WrapperToolset[AgentDepsT]):
             await run_state.reset()
             raise
         except BaseException as exc:
-            retry = await self._feed_failure_retry(exc, run_state, execution, fresh_repl=fresh_repl)
+            retry = await self._feed_failure_retry(exc, run_state, execution, fresh_repl=fresh_repl, restore=restore)
             if retry is None:
                 raise
             raise retry from exc
@@ -1833,7 +1846,10 @@ class CodeModeToolset(WrapperToolset[AgentDepsT]):
                 limits=limits,
                 blocks_thread_wakeups=blocks_thread_wakeups,
             )
-            return await self._feed(executor(portal=portal), start, run_state, execution, fresh_repl=fresh_repl)
+            restore = await self._snapshot_session(ctx, run_state, limits)
+            return await self._feed(
+                executor(portal=portal), start, run_state, execution, fresh_repl=fresh_repl, restore=restore
+            )
 
         try:
             completed = await run_feed()
@@ -1851,9 +1867,56 @@ class CodeModeToolset(WrapperToolset[AgentDepsT]):
         return result
 
     @staticmethod
-    async def _reset_for_runtime_error(error: MontyFailure, run_state: MontyRunState) -> str:
+    async def _snapshot_session(
+        ctx: RunContext[AgentDepsT], run_state: MontyRunState, limits: ResourceLimits
+    ) -> _RestoreSession | None:
+        """Dump the live session before a feed, and return how to restore it if the feed times out.
+
+        Only a session that earlier snippets built, under a time limit, outside durable execution (whose
+        turns keep their own record) and no larger than `_TIMEOUT_SNAPSHOT_MAX_BYTES` is kept.
+        """
+        session = run_state.session
+        if (
+            session is None
+            or not run_state.has_executed_feed
+            or ctx.durability.active
+            or limits.get('max_feed_duration_secs') is None
+        ):
+            return None
+        portal = run_state.portal
+        try:
+            dump = await call_monty(portal, session.dump)
+        except Exception:  # pragma: no cover - the feed then reports the session it can't use
+            return None
+        if len(dump) > _TIMEOUT_SNAPSHOT_MAX_BYTES:
+            return None
+        file_digests = set(run_state.file_digests)
+
+        async def restore() -> bool:
+            try:
+                fresh = await run_state.get_session(
+                    type_check=False, type_check_stubs=None, limits=limits, use_portal=portal is not None
+                )
+                await call_monty(run_state.portal, fresh.load_session, dump)
+            except Exception:  # pragma: no cover - a dump the same pool just took loads
+                # A session that failed to load refuses another load, so the next checkout starts a new one.
+                await run_state.reset()
+                return False
+            run_state.has_executed_feed = True
+            run_state.file_digests = file_digests
+            return True
+
+        return restore
+
+    @staticmethod
+    async def _reset_for_runtime_error(
+        error: MontyFailure, run_state: MontyRunState, restore: _RestoreSession | None
+    ) -> str:
         if _is_duration_exhausted(error):
-            advice = _TIME_LIMIT_MESSAGE
+            await run_state.reset()
+            if restore is not None and await restore():
+                return f'\n\n{_TIME_LIMIT_RESTORED_MESSAGE}'
+            return f'\n\n{_TIME_LIMIT_MESSAGE}'
         elif 'MemoryError' in error.exception_types and (
             not error.has_traceback or _exhausted_sandbox_limit(error) == 'max_memory'
         ):
@@ -1873,7 +1936,13 @@ class CodeModeToolset(WrapperToolset[AgentDepsT]):
         return f'\n\n{advice}'
 
     async def _feed_failure_retry(
-        self, error: BaseException, run_state: MontyRunState, execution: RunCodeExecution, *, fresh_repl: bool
+        self,
+        error: BaseException,
+        run_state: MontyRunState,
+        execution: RunCodeExecution,
+        *,
+        fresh_repl: bool,
+        restore: _RestoreSession | None,
     ) -> ModelRetry | None:
         """Reset the session a failed feed left unusable and build the retry to raise for it.
 
@@ -1902,7 +1971,7 @@ class CodeModeToolset(WrapperToolset[AgentDepsT]):
                 return ModelRetry(f'Type error in code:\n{capture.prepend_to(failure.display)}')
             case 'runtime':
                 run_state.has_executed_feed = True
-                reset_advice = await self._reset_for_runtime_error(failure, run_state)
+                reset_advice = await self._reset_for_runtime_error(failure, run_state, restore)
                 _raise_escaped_tool_failed(failure, execution, reset_advice=reset_advice)
                 return _runtime_failure_retry(failure, execution, reset_advice=reset_advice)
             case 'not_stored':
@@ -1916,6 +1985,8 @@ class CodeModeToolset(WrapperToolset[AgentDepsT]):
                 _raise_run_ending_error(execution)
                 kind = worker_failure(failure)
                 message = _WORKER_FAILURE_ADVICE[kind]
+                if kind == 'time_limit' and restore is not None and await restore():
+                    message = _TIME_LIMIT_RESTORED_MESSAGE
                 if kind == 'other':
                     # A remote pool's error text can carry its URL or credentials, so only the type is shown.
                     remote = self.monty_sandbox is not None
