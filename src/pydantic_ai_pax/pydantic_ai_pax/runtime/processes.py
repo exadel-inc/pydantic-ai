@@ -3,6 +3,7 @@
 import asyncio
 import ntpath
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -36,6 +37,17 @@ def windows_program(name: str, *, pathext: bool = False) -> str | None:
             if (path / file).is_file():
                 return str(path / file)
     return None
+
+
+def absolute_program(name: str, *, windows: bool = os.name == 'nt') -> str | None:
+    """The program `name` from the absolute `PATH` entries only, or `None`: `windows_program` on Windows.
+
+    Not a plain `shutil.which`, which honours relative entries such as `.`, so a file of that name in the working
+    directory could be picked up.
+    """
+    if windows:
+        return windows_program(name)
+    return shutil.which(name, path=os.pathsep.join(entry for entry in os.get_exec_path() if os.path.isabs(entry)))
 
 
 def _program_files(name: str, *, pathext: bool) -> list[str]:

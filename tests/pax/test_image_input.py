@@ -357,11 +357,21 @@ def test_windows_powershell_lookup(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         mounted.touch()
     monkeypatch.setattr(image_input, 'WSL_POWERSHELL', str(mounted))
 
-    def which(name: str) -> str | None:
+    def absolute_program(name: str) -> str | None:
         return '/bin/powershell.exe' if found == 'path' and name == 'powershell.exe' else None
 
-    monkeypatch.setattr(image_input.shutil, 'which', which)
+    monkeypatch.setattr(image_input, 'absolute_program', absolute_program)
     assert windows_powershell() == {'path': '/bin/powershell.exe', 'mount': str(mounted), 'none': None}[found]
+
+
+def test_windows_powershell_skips_relative_path_entries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    planted = tmp_path / 'powershell.exe'
+    planted.write_text('#!/bin/sh\n')
+    planted.chmod(0o755)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv('PATH', '.')
+    monkeypatch.setattr(image_input, 'WSL_POWERSHELL', str(tmp_path / 'missing.exe'))
+    assert windows_powershell() is None
 
 
 @pytest.mark.parametrize('system', ['darwin', 'win32'])

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from pydantic_ai_pax.runtime.processes import git_executable, kill_process_tree, program_executable
+from pydantic_ai_pax.runtime.processes import absolute_program, git_executable, kill_process_tree, program_executable
 
 
 class StubProcess(asyncio.subprocess.Process):
@@ -80,6 +80,17 @@ async def test_windows_process_tree(
     monkeypatch.setattr('pydantic_ai_pax.runtime.processes.asyncio.create_subprocess_exec', taskkill)
     await kill_process_tree(StubTransport(process) if as_transport else process)
     assert process.killed is (outcome != 'success')
+
+
+def test_absolute_program_skips_relative_path_entries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    workspace, trusted = tmp_path / 'workspace', tmp_path / 'trusted'
+    for directory in (workspace, trusted):
+        directory.mkdir()
+        (directory / 'tool').write_text('#!/bin/sh\n')
+        (directory / 'tool').chmod(0o755)
+    monkeypatch.chdir(workspace)
+    monkeypatch.setenv('PATH', os.pathsep.join(('', '.', 'workspace', str(trusted))))
+    assert absolute_program('tool', windows=False) == str(trusted / 'tool')
 
 
 def test_windows_lookup_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
