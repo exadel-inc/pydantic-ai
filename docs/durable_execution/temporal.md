@@ -862,6 +862,8 @@ When the run continues, the events it emitted for that model request, like the [
     Like activity and workflow inputs, each argument passed to `continue_as_new` counts against Temporal's per-payload size limit (see [Large Payloads](#large-payloads)). Bound the history you carry, for example by compacting it with a history-processing capability like [`ProcessHistory`][pydantic_ai.capabilities.ProcessHistory], or [offload large payloads to your own storage](#offloading-payloads-to-your-own-storage).
 
 ```python {title="temporal_continue_as_new.py" test="skip - connects to a Temporal server"}
+from typing import Literal
+
 from temporalio import workflow
 from temporalio.client import Client
 from temporalio.worker import Worker
@@ -876,10 +878,13 @@ from pydantic_ai.messages import ModelMessage
 from pydantic_ai.tools import RunContext
 from pydantic_ai.usage import RunUsage, UsageLimits
 
+QueuedMessages = list[tuple[Literal['asap', 'when_idle'], list[ModelMessage]]]
+
 
 def continue_as_new(ctx: RunContext) -> None:
+    queued = [(pending.priority, pending.messages) for pending in ctx.pending_messages or []]
     workflow.continue_as_new(
-        args=[None, ctx.messages, ctx.usage, ctx.usage_limits],
+        args=[None, ctx.messages, ctx.usage, ctx.usage_limits, queued],
     )
 
 
@@ -901,14 +906,20 @@ class InvestigatorWorkflow(PydanticAIWorkflow):
         message_history: list[ModelMessage] | None = None,
         usage: RunUsage | None = None,
         usage_limits: UsageLimits | None = None,
+        queued: QueuedMessages | None = None,
     ) -> str:
-        result = await agent.run(
+        async with agent.iter(
             prompt,
             message_history=message_history,
             usage=usage,
             usage_limits=usage_limits,
-        )
-        return result.output
+        ) as run:
+            for priority, messages in queued or []:
+                run.enqueue(*messages, priority=priority)
+            async for _ in run:
+                pass
+        assert run.result is not None
+        return run.result.output
 
 
 async def main():
@@ -924,7 +935,9 @@ async def main():
 
 The continuation passes `None` as the prompt: the carried-over history already ends with the request the model was about to receive (such as the latest tool results), so the new run sends it as is instead of adding a new user message.
 
-Carrying `usage` and `usage_limits` across the boundary keeps [usage limits](../agent.md#usage-limits) like `request_limit` bounding the whole logical run rather than resetting on each continuation. A continuation passes `usage_limits` explicitly, even when the first run used the defaults, so it never emits the [`RequestLimitApproachingWarning`][pydantic_ai.exceptions.RequestLimitApproachingWarning] a default-limit run gives near its `request_limit`. `message_history`, `usage`, and `usage_limits` are ordinary workflow arguments here, not a feature of `TemporalDurability` itself. The function and the `@workflow.run` signature that receives them are yours to shape.
+[Queued messages](../message-history.md#injecting-messages-mid-run) that haven't been delivered yet, like `'when_idle'` ones waiting for the agent to finish, or ones enqueued while an async function awaits, are in [`ctx.pending_messages`][pydantic_ai.tools.RunContext.pending_messages], not `ctx.messages`. The run's queue doesn't survive the continuation, so the function carries their content and priority, and the new run, driven with [`agent.iter()`][pydantic_ai.agent.AbstractAgent.iter], queues them again with [`AgentRun.enqueue`][pydantic_ai.run.AgentRun.enqueue] before its first step. Read `ctx.pending_messages` right before calling `workflow.continue_as_new()`, after anything your function awaits, so nothing enqueued in between is left behind.
+
+Carrying `usage` and `usage_limits` across the boundary keeps [usage limits](../agent.md#usage-limits) like `request_limit` bounding the whole logical run rather than resetting on each continuation. A continuation passes `usage_limits` explicitly, even when the first run used the defaults, so it never emits the [`RequestLimitApproachingWarning`][pydantic_ai.exceptions.RequestLimitApproachingWarning] a default-limit run gives near its `request_limit`. `message_history`, `usage`, `usage_limits`, and `queued` are ordinary workflow arguments here, not a feature of `TemporalDurability` itself. The function and the `@workflow.run` signature that receives them are yours to shape.
 
 #### Workflows that run the agent many times
 

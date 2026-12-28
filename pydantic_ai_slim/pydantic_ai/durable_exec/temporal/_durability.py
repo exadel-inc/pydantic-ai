@@ -178,7 +178,8 @@ ContinueAsNewHandler: TypeAlias = Callable[[RunContext[AgentDepsT]], Awaitable[N
 It receives the run's [`RunContext`][pydantic_ai.tools.RunContext], including the current
 `messages`, `usage`, and `usage_limits`, and calls `temporalio.workflow.continue_as_new()` with the
 arguments the workflow's run method needs to resume. Returning without calling it defers the
-continuation to the next model request.
+continuation to the next model request. Messages still queued in `pending_messages`, like `'when_idle'`
+ones, aren't part of `messages`: carry them too and enqueue them again in the new run.
 """
 
 
