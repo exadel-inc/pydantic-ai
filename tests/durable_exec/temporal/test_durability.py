@@ -5357,6 +5357,74 @@ async def test_durability_continue_as_new_real_workflow_transition(client: Clien
     assert _continue_as_new_model_requests == [result.messages[:1], result.messages[:3]]
 
 
+def _carry_queue_model_fn(messages: list[ModelMessage], _: AgentInfo) -> ModelResponse:
+    last = messages[-1]
+    if any(isinstance(part, UserPromptPart) and part.content == 'WHEN-IDLE-MSG' for part in last.parts):
+        return ModelResponse(parts=[TextPart('follow-up handled')])
+    if any(isinstance(part, ToolReturnPart) for part in last.parts):
+        return ModelResponse(parts=[TextPart('first task done')])
+    return ModelResponse(parts=[ToolCallPart('queue_follow_up', {}, tool_call_id='queue')])
+
+
+def _carry_queue_continue_as_new(ctx: RunContext[None]) -> None:
+    assert ctx.pending_messages is not None
+    queued = [(pending.priority, pending.messages) for pending in ctx.pending_messages]
+    workflow.continue_as_new(args=[None, ctx.messages, queued])
+
+
+_carry_queue_agent = Agent(
+    FunctionModel(_carry_queue_model_fn),
+    name='carry_queue_agent',
+    deps_type=NoneType,
+    capabilities=[
+        TemporalDurability(activity_config=BASE_ACTIVITY_CONFIG, continue_as_new=_carry_queue_continue_as_new)
+    ],
+)
+
+
+@_carry_queue_agent.tool
+def queue_follow_up(ctx: RunContext[None]) -> str:
+    ctx.enqueue('WHEN-IDLE-MSG', priority='when_idle')
+    return 'queued'
+
+
+@workflow.defn
+class CarryQueueWorkflow:
+    @workflow.run
+    async def run(
+        self,
+        prompt: str | None,
+        message_history: list[ModelMessage] | None = None,
+        queued: list[tuple[Literal['asap', 'when_idle'], list[ModelMessage]]] | None = None,
+    ) -> tuple[str, str | None]:
+        async with _carry_queue_agent.iter(prompt, message_history=message_history) as run:
+            for priority, messages in queued or []:
+                run.enqueue(*messages, priority=priority)
+            async for _ in run:
+                pass
+        assert run.result is not None
+        return run.result.output, workflow.info().continued_run_id
+
+
+async def test_durability_continue_as_new_carries_pending_messages(client: Client):
+    """The documented handover carries `'when_idle'` messages still queued over to the successor run."""
+    async with Worker(
+        client,
+        task_queue=TASK_QUEUE,
+        workflows=[CarryQueueWorkflow],
+        plugins=[AgentPlugin(_carry_queue_agent)],
+    ):
+        output, continued_run_id = await client.execute_workflow(
+            CarryQueueWorkflow.run,
+            args=['start', None, None],
+            id=CarryQueueWorkflow.__name__,
+            task_queue=TASK_QUEUE,
+        )
+
+    assert continued_run_id is not None
+    assert output == 'follow-up handled'
+
+
 async def test_durability_continue_as_new_outside_workflow_is_passthrough():
     received_contexts: list[RunContext[None]] = []
 
