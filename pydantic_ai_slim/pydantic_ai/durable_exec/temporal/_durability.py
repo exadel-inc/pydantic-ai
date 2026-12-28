@@ -109,6 +109,10 @@ _DELIVER_BEFORE_CONTINUE_AS_NEW_PATCH = 'pydantic_ai:deliver_buffered_events_bef
 """`workflow.patched()` ID marking histories in which the run's buffered events reached its listeners and
 `event_stream_handler` before `continue_as_new`."""
 
+_PUBLISH_LISTENER_EVENTS_PATCH = 'pydantic_ai:publish_listener_events_before_continue_as_new'
+"""`workflow.patched()` ID marking histories in which events `on_event` listeners emitted while the buffered events
+were delivered before `continue_as_new` were published too."""
+
 _MAX_DELIVERY_ROUNDS = 100
 """How many rounds of events emitted by listeners `_deliver_buffered_events` delivers before giving up."""
 
@@ -896,24 +900,27 @@ class TemporalDurability(BaseDurabilityCapability[AgentDepsT]):
             and self.continue_as_new is not None
             and workflow.info().is_continue_as_new_suggested()
         ):
-            await self._publish_buffered_events(ctx)
-            await self._deliver_buffered_events(ctx)
+            published = await self._publish_buffered_events(ctx)
+            await self._deliver_buffered_events(ctx, published)
             await await_maybe(self.continue_as_new(ctx))
         return await super().before_model_request(ctx, request_context)
 
-    async def _publish_buffered_events(self, ctx: RunContext[AgentDepsT]) -> None:
+    async def _publish_buffered_events(self, ctx: RunContext[AgentDepsT]) -> list[AgentStreamEvent] | None:
         """Dispatch and publish the events buffered for the run's stream, before `continue_as_new` can end this execution.
 
         Hooks that ran before this one, like the delivery of enqueued messages, buffer events that only reach the
         stream once the model request starts, so continuing as new here would lose them. Their listeners run first,
         so the topic gets each event as they left it, as it would from the stream. If the run doesn't continue as
         new after all, the stream neither dispatches nor publishes them again when it gets there.
+
+        Returns the events it published, for `_deliver_buffered_events` to publish the ones listeners emit meanwhile,
+        or `None` if it published nothing ahead.
         """
         if (topic := self._event_stream_topic) is None:
-            return
+            return None
         buffered = list(ctx._event_stream_buffer or ())  # pyright: ignore[reportPrivateUsage]
         if not buffered or not workflow.patched(_PUBLISH_BEFORE_CONTINUE_AS_NEW_PATCH):
-            return
+            return None
         for event in buffered:
             # An immediately dispatched event's listeners already ran when it was emitted.
             if id(event) not in ctx._pending_immediate_dispatches:  # pyright: ignore[reportPrivateUsage]
@@ -921,8 +928,11 @@ class TemporalDurability(BaseDurabilityCapability[AgentDepsT]):
             dispatched = ctx._event_stream_replacements.get(id(event), event)  # pyright: ignore[reportPrivateUsage]
             if _publishes_from_workflow(topic, dispatched):
                 publish_agent_event_ahead(topic.name, dispatched)
+        return buffered
 
-    async def _deliver_buffered_events(self, ctx: RunContext[AgentDepsT]) -> None:
+    async def _deliver_buffered_events(
+        self, ctx: RunContext[AgentDepsT], published: list[AgentStreamEvent] | None
+    ) -> None:
         """Dispatch the buffered events to the run's listeners and `event_stream_handler`, before `continue_as_new`.
 
         The counterpart of `_publish_buffered_events`, which already runs the listeners when there's a topic. Delivery
@@ -931,7 +941,8 @@ class TemporalDurability(BaseDurabilityCapability[AgentDepsT]):
         when it reaches them.
 
         A listener can emit events during delivery, which land in the buffer behind the ones being delivered. Those are
-        delivered in another round, until a round leaves no new events behind.
+        delivered in another round, until a round leaves no new events behind. Those, and any a listener emitted while
+        `_publish_buffered_events` ran, are also published, as `published` doesn't account for them.
         """
         handler = self._effective_event_stream_handler()
         # Held rather than counted by `id()`, so a delivered event a stream consumer drains can't free its `id()` for
@@ -939,23 +950,42 @@ class TemporalDurability(BaseDurabilityCapability[AgentDepsT]):
         delivered: list[AgentStreamEvent] = []
         pending = _undelivered(ctx._event_stream_buffer or (), delivered)  # pyright: ignore[reportPrivateUsage]
         unheard = _unheard(ctx, pending)
-        if not pending or not (unheard or handler is not None):
+        unpublished = _unpublished(pending, published)
+        if not pending or not (unheard or handler is not None or unpublished):
             return
         if not workflow.patched(_DELIVER_BEFORE_CONTINUE_AS_NEW_PATCH):
             return
+        topic = self._event_stream_topic if unpublished and workflow.patched(_PUBLISH_LISTENER_EVENTS_PATCH) else None
         for _ in range(_MAX_DELIVERY_ROUNDS):
-            for event in pending:
-                delivered.append(event)
-                await self._deliver_buffered_event(ctx, event, handler, listeners=id(event) in unheard)
+            await self._deliver_buffered_round(ctx, pending, delivered, handler, unheard, unpublished, topic)
             pending = _undelivered(ctx._event_stream_buffer or (), delivered)  # pyright: ignore[reportPrivateUsage]
             if not pending:
                 return
             unheard = _unheard(ctx, pending)
+            # Every event after the first round is one a listener emitted.
+            unpublished = Counter(id(event) for event in pending)
         raise UserError(
             f'`on_event` listeners were still emitting events after {_MAX_DELIVERY_ROUNDS} rounds of delivering '
             'the buffered events before `continue_as_new`. A listener that emits an event in response to one '
             'must eventually stop, rather than respond to its own events forever.'
         )
+
+    async def _deliver_buffered_round(
+        self,
+        ctx: RunContext[AgentDepsT],
+        pending: list[AgentStreamEvent],
+        delivered: list[AgentStreamEvent],
+        handler: EventStreamHandler[AgentDepsT] | None,
+        unheard: set[int],
+        unpublished: Counter[int],
+        topic: WorkflowStreamTopic | None,
+    ) -> None:
+        """Deliver one round of `pending` events, publishing those `unpublished` counts to `topic`."""
+        for event in pending:
+            delivered.append(event)
+            to_topic = topic if unpublished[id(event)] > 0 else None
+            unpublished[id(event)] -= 1
+            await self._deliver_buffered_event(ctx, event, handler, listeners=id(event) in unheard, topic=to_topic)
 
     async def _deliver_buffered_event(
         self,
@@ -964,11 +994,14 @@ class TemporalDurability(BaseDurabilityCapability[AgentDepsT]):
         handler: EventStreamHandler[AgentDepsT] | None,
         *,
         listeners: bool,
+        topic: WorkflowStreamTopic | None,
     ) -> None:
-        """Deliver one buffered event ahead of the stream: to its listeners if `listeners`, then to the handler."""
+        """Deliver one buffered event ahead of the stream: to its listeners if `listeners`, to `topic`, then to the handler."""
         if listeners:
             await dispatch_event_ahead(ctx, event)
         dispatched = ctx._event_stream_replacements.get(id(event), event)  # pyright: ignore[reportPrivateUsage]
+        if topic is not None and _publishes_from_workflow(topic, dispatched):
+            publish_agent_event_ahead(topic.name, dispatched)
         # As at the stream position: model events reached the handler from the activity that produced them.
         if handler is not None and not isinstance(dispatched, MODEL_RESPONSE_STREAM_EVENT_TYPES):
             # Recorded before awaiting, so a stream consumer that reaches the event meanwhile skips it too.
@@ -1069,6 +1102,13 @@ def _undelivered(buffer: Iterable[AgentStreamEvent], delivered: Sequence[AgentSt
         else:
             undelivered.append(event)
     return undelivered
+
+
+def _unpublished(pending: Sequence[AgentStreamEvent], published: Sequence[AgentStreamEvent] | None) -> Counter[int]:
+    """How often each `id()` among `pending` is still to publish; none when nothing was published ahead."""
+    if published is None:
+        return Counter()
+    return Counter(id(event) for event in _undelivered(pending, published))
 
 
 def _unheard(ctx: RunContext[Any], events: Iterable[AgentStreamEvent]) -> set[int]:

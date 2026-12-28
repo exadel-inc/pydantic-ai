@@ -1287,7 +1287,7 @@ async def _continue_as_new_with_stream(ctx: RunContext[object]) -> None:
     _declined_continuations.append(ctx.run_step)
 
 
-def _listener() -> Literal['mutate', 'replace'] | None:
+def _listener() -> Literal['mutate', 'replace', 'follow_up'] | None:
     return cast(ContinueAsNewEnqueueWorkflow, workflow.instance()).listener
 
 
@@ -1321,6 +1321,9 @@ _redacting_hooks = Hooks[object]()
 async def _redact(ctx: RunContext[object], event: EnqueuedMessagesEvent) -> EnqueuedMessagesEvent | None:
     """Redact delivered content from the event, in place or with a replacement; the history keeps the original."""
     if (listener := _listener()) is None:
+        return None
+    if listener == 'follow_up':
+        await ctx.emit(_FollowUpHeard())
         return None
     _listened.append(_user_prompts(event.messages))
     redacted = (ModelRequest(parts=[UserPromptPart('[redacted]')]),)
@@ -1362,19 +1365,19 @@ class ContinueAsNewEnqueueWorkflow:
     def __init__(
         self,
         continues_as_new: bool,
-        listener: Literal['mutate', 'replace'] | None,
+        listener: Literal['mutate', 'replace', 'follow_up'] | None,
         history: list[ModelMessage] | None = None,
         state: WorkflowStreamState | None = None,
     ) -> None:
         self.continues_as_new = continues_as_new
-        self.listener: Literal['mutate', 'replace'] | None = listener
+        self.listener: Literal['mutate', 'replace', 'follow_up'] | None = listener
         self.events = AgentEventStream(prior_state=state)
 
     @workflow.run
     async def run(
         self,
         continues_as_new: bool,
-        listener: Literal['mutate', 'replace'] | None,
+        listener: Literal['mutate', 'replace', 'follow_up'] | None,
         history: list[ModelMessage] | None = None,
         state: WorkflowStreamState | None = None,
     ) -> list[ModelMessage]:
@@ -1389,7 +1392,7 @@ class ContinueAsNewEnqueueWorkflow:
 
 
 async def _run_continue_as_new_enqueue_workflow(
-    client: Client, *, continues_as_new: bool, listener: Literal['mutate', 'replace'] | None = None
+    client: Client, *, continues_as_new: bool, listener: Literal['mutate', 'replace', 'follow_up'] | None = None
 ) -> tuple[list[Any], list[ModelMessage], WorkflowHistory]:
     """Run the workflow to the end: the topic's events, the final messages, and the first run's history."""
     _handled.clear()
@@ -1520,6 +1523,28 @@ async def test_continue_as_new_publishes_events_as_their_listeners_left_them(
     assert _kinds(received) == _CONTINUE_AS_NEW_ENQUEUE_KINDS
 
 
+@pytest.mark.parametrize('continues_as_new', [True, False])
+async def test_continue_as_new_publishes_events_a_listener_emits_during_delivery(
+    client: Client, continues_as_new: bool
+) -> None:
+    """An event an `on_event` listener emits while the buffered events are delivered ahead of `continue_as_new` is
+    published too, exactly once, behind the event it answers."""
+    _handled.clear()
+    received, messages, history = await _run_continue_as_new_enqueue_workflow(
+        client, continues_as_new=continues_as_new, listener='follow_up'
+    )
+
+    assert _user_prompts(messages) == ['Hello', 'Follow-up']
+    enqueued = _CONTINUE_AS_NEW_ENQUEUE_KINDS.index('EnqueuedMessagesEvent') + 1
+    expected = [*_CONTINUE_AS_NEW_ENQUEUE_KINDS]
+    expected.insert(enqueued, '_FollowUpHeard')
+    assert _kinds(received) == expected
+    # The `event_stream_handler` gets both, from the first run only.
+    assert _handled == [['Follow-up']]
+    assert 'pydantic_ai:publish_listener_events_before_continue_as_new' in _patch_ids(history)
+    await _replay_continue_as_new_enqueue_workflow(history)
+
+
 async def test_continue_as_new_replays_a_history_recorded_without_publishing_buffered_events(
     client: Client, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1535,6 +1560,7 @@ async def test_continue_as_new_replays_a_history_recorded_without_publishing_buf
         return patch_id not in {
             'pydantic_ai:publish_buffered_events_before_continue_as_new',
             'pydantic_ai:deliver_buffered_events_before_continue_as_new',
+            'pydantic_ai:publish_listener_events_before_continue_as_new',
         } and real_patched(patch_id)
 
     monkeypatch.setattr(workflow, 'patched', unpatched)
