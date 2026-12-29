@@ -16,8 +16,8 @@ Harness `RepoContext` and `Skills` read `Workspace.authority`: an untrusted fold
 reach the model as the repository's, not in the instructions, and `SubAgents` lists an untrusted folder's agent
 definitions only through its `list_repository_agents` tool and asks you before each delegation to one, except for your
 own files in your home (your `~` skill and agent folders, `~/AGENTS.md`, `~/CLAUDE.md`),
-which `Session.operator_paths` keeps at `'operator'` through the workspace's `path_authority`, unless an untrusted path
-holds them. The `mcp` plugin gives each server from an accepted project MCP file at most the folder's authority
+which `Session.operator_paths` keeps at `'operator'` through the workspace's `authority` mapping, unless an untrusted
+path holds them. The `mcp` plugin gives each server from an accepted project MCP file at most the folder's authority
 (`MCPServers.ceiling`). A `/workspace` conversation's workspace takes the same decision, never higher than any earlier run of that
 conversation had, so the copy of the folder is never more trusted than the folder it came from; nor does it keep your
 home files at `'operator'`. A forked session keeps exactly its parent's home files and untrusted paths.

@@ -1337,7 +1337,9 @@ def command_env() -> dict[str, str]:
 def global_files_authority(
     paths: Sequence[str], *, working_dir: str | Path, roots: Sequence[Path] = ()
 ) -> dict[str, Authority] | None:
-    """`'operator'` `path_authority` entries for user-global instruction files that do not contain `working_dir`.
+    """`'operator'` path entries for user-global instruction files that do not contain `working_dir`.
+
+    They go in Pax's `path_authority`, the paths half of the workspace's `authority` mapping (see `_levels`).
 
     Skipping any path that resolves to `working_dir` or one of its ancestors keeps a broad entry such as `~`
     from elevating an untrusted repository beneath it, and so does skipping one inside `working_dir` or `roots`
@@ -1442,7 +1444,7 @@ def _resolved(path: Path) -> Path | None:
 def untrusted_paths_authority(
     extra: Sequence[str], *, working_dir: str | Path, authority: Authority = 'operator'
 ) -> dict[str, Authority] | None:
-    """`'none'` `path_authority` entries for code in `working_dir` that its owner did not write.
+    """`'none'` path entries for code in `working_dir` that its owner did not write, for Pax's `path_authority`.
 
     That is `DEFAULT_UNTRUSTED_PATHS`, the git submodules `.gitmodules` lists, and `extra`, the `workspace.untrusted_paths`
     setting. A folder whose `authority` is `'none'` already has every path there, so it adds nothing. Only `extra`
@@ -1481,6 +1483,7 @@ def workspace_path_authority(
 ) -> dict[str, Authority] | None:
     """Pax's `path_authority` for `working_dir`: `global_files_authority`, `untrusted_paths_authority`, and your own files.
 
+    That is the paths half of the workspace's `authority` mapping, which `_levels` builds with the folder's level.
     A user-global file inside an untrusted path loses its grant, which would otherwise win as the longer match. With
     `trust`, your own `operator_paths` keep `'operator'` where it lowers the folder (see `_personal_files_authority`),
     and only where no `'none'` entry contains them: an untrusted path caps your own files as it caps the folder's, also
@@ -1526,7 +1529,7 @@ def _personal_files_authority(
     roots: set[Path],
     authority: Authority,
 ) -> dict[str, Authority]:
-    """`path_authority` that keeps your own files at `'operator'` in a folder whose files have `authority`.
+    """Path entries that keep your own files at `'operator'` in a folder whose files have `authority`.
 
     The longest matching path wins, so `roots` (see `_trust_roots`) are named at `authority` too: a folder cloned
     inside one of `paths` (a skill repository in `~/.agents/skills`) stays at `authority`, while `paths` beside it
@@ -1597,10 +1600,10 @@ def local_workspace(
     """The workspace at `directory` that Pax adds beside `configured`; `None` when it adds none.
 
     That is a `LocalWorkspace`, or a `WindowsWorkspace` on Windows, whose files have `authority`, except the
-    paths `path_authority` gives their own level, in what each `ConversationWorkspace.local_wrapper` wraps it in.
-    None is added when a capability loaded up front supplies the workspace of a run continuing `messages`, such as a
-    sandbox. When only a capability function might, or with `defer` a run's own one might, as a `pax acp` session's
-    does, the local one defers to it.
+    paths `path_authority` gives their own level, as one `authority` mapping (see `_levels`), in what each
+    `ConversationWorkspace.local_wrapper` wraps it in. None is added when a capability loaded up front supplies the
+    workspace of a run continuing `messages`, such as a sandbox. When only a capability function might, or with
+    `defer` a run's own one might, as a `pax acp` session's does, the local one defers to it.
     """
     if supplies_workspace(configured, include_dynamic=False, messages=messages):
         return None
@@ -2094,7 +2097,7 @@ class Session(Generic[DepsT, OutputT]):
         self.untrusted_paths: Callable[[], Sequence[str]] = lambda: ()
         """The `workspace.untrusted_paths` setting: paths, beside the defaults and git submodules, lowered to `'none'`."""
         self.global_instruction_files: Callable[[], Sequence[str]] = lambda: ()
-        """Active user-global instruction files granted `'operator'` `path_authority` on Pax's `LocalWorkspace`."""
+        """User-global instruction files granted `'operator'` in the `authority` mapping of Pax's `LocalWorkspace`."""
         self.resolve_trust: Callable[[Path], Awaitable[WorkspaceTrust]] | None = None
         """Looks up the process-shared `WorkspaceTrust` when the session moves to another directory."""
         self.project_instructions: Callable[[], ProjectInstructions[DepsT] | None] = lambda: None
