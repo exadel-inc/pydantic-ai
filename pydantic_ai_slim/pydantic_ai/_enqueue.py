@@ -1626,16 +1626,76 @@ def hold_added_messages(
     of the capabilities it holds, whose own held hooks may have added parts already attributed to them.
     """
     added = _Added(snapshot)
+    dropping = _DROPPING_REFUSED.get()
     for message in messages:
         if added(message):
             # Only the message itself: a copy of one the hook received keeps that one's parts and instructions, which
             # it didn't add, and `_hold_added_parts` holds the parts it did add.
-            if isinstance(message, ModelResponse):
-                _response_within_ceiling(message, capability_id, ceiling)
-            elif message.instructions not in snapshot.instructions:
-                _request_within_ceiling(replace(message, parts=[]), capability_id, ceiling)
+            _hold_added_message(message, snapshot, capability_id, ceiling, dropping)
         if isinstance(message, ModelRequest):
-            _hold_added_parts(message, added, capability_id, ceiling, allowed, inside)
+            _hold_added_parts(message, added, capability_id, ceiling, allowed, inside, snapshot, dropping)
+
+
+@dataclass
+class DroppedRefused:
+    """What holding refused while it undid it instead of raising, see `dropping_refused`."""
+
+    # New messages it refused, which the caller removes from the lists that hold them.
+    messages: list[ModelMessage] = field(default_factory=list[ModelMessage])
+    refusals: list[UserError] = field(default_factory=list[UserError])
+
+
+_DROPPING_REFUSED: ContextVar[DroppedRefused | None] = ContextVar('pydantic_ai.dropping_refused', default=None)
+
+
+@contextmanager
+def dropping_refused() -> Generator[DroppedRefused]:
+    """Around holding what a hook added as a cancellation unwinds: undo what `hold_added_messages` refuses, not raise.
+
+    A refusal raised then would replace the cancellation, which the code that cancelled the run waits for, but leaving
+    what it refused in the history would let a run resumed from it send it above the capability's ceiling. So a
+    message or part it received and changed is put back as it was, its new instructions are removed, and a new part
+    is dropped. A new `ModelResponse` is recorded in the yielded `DroppedRefused`, for the caller to remove.
+    """
+    dropped = DroppedRefused()
+    token = _DROPPING_REFUSED.set(dropped)
+    try:
+        yield dropped
+    finally:
+        _DROPPING_REFUSED.reset(token)
+
+
+def _hold_added_message(
+    message: ModelMessage,
+    snapshot: MessagesSnapshot,
+    capability_id: str,
+    ceiling: Authority,
+    dropping: DroppedRefused | None,
+) -> None:
+    """Refuse a `message` the hook added or changed, but for its parts, when it's above `ceiling`, or undo it while `dropping`."""
+    try:
+        if isinstance(message, ModelResponse):
+            _response_within_ceiling(message, capability_id, ceiling)
+        elif message.instructions not in snapshot.instructions:
+            _request_within_ceiling(replace(message, parts=[]), capability_id, ceiling)
+    except UserError as refused:
+        if dropping is None:
+            raise
+        dropping.refusals.append(refused)
+        _undo_refused_message(message, snapshot, dropping)
+
+
+def _undo_refused_message(message: ModelMessage, snapshot: MessagesSnapshot, dropping: DroppedRefused) -> None:
+    """Put a refused `message` back as the hook received it, or record it to be dropped when it's new."""
+    said = snapshot.said.get(id(message), _NOT_RECEIVED)
+    if isinstance(message, ModelRequest):
+        # A request is refused only for its instructions; its parts are held one by one.
+        message.instructions = None if said is _NOT_RECEIVED else cast(tuple[str | None, list[int]], said)[0]
+    elif said is _NOT_RECEIVED:
+        dropping.messages.append(message)
+    else:
+        for f in fields(message):
+            setattr(message, f.name, getattr(said, f.name))
 
 
 def emptied_standing_statements(
@@ -1781,19 +1841,31 @@ def _hold_added_parts(
     ceiling: Authority,
     allowed: Sequence[ModelRequestPart],
     inside: Collection[str],
+    snapshot: MessagesSnapshot,
+    dropping: DroppedRefused | None,
 ) -> None:
     """Hold the parts a hook added to `request`, except `allowed`, giving it new `parts` only when one was held.
 
-    The requests are usually the run's own history objects, so one the hook added nothing to keeps its list.
+    The requests are usually the run's own history objects, so one the hook added nothing to keeps its list. While
+    `dropping` (see `dropping_refused`), a part that can't be held is put back as it was received, or dropped if new.
     """
     allowed_ids = {id(part) for part in allowed}
-    parts = [
-        held_part(part, capability_id, ceiling, inside)
-        if id(part) not in allowed_ids and added(part, request) and not added.only_changed_plain_fields(part)
-        else part
-        for part in request.parts
-    ]
-    if any(new is not old for new, old in zip(parts, request.parts)):
+    parts: list[ModelRequestPart] = []
+    for part in request.parts:
+        if id(part) in allowed_ids or not added(part, request) or added.only_changed_plain_fields(part):
+            parts.append(part)
+            continue
+        try:
+            parts.append(held_part(part, capability_id, ceiling, inside))
+        except UserError as refused:
+            if dropping is None:
+                raise
+            dropping.refusals.append(refused)
+            said = snapshot.said.get(id(part), _NOT_RECEIVED)
+            if said is not _NOT_RECEIVED:
+                # What it said, unless it's the part itself, as a plain tool return's is, which stays as it is.
+                parts.append(cast(ModelRequestPart, said))
+    if len(parts) != len(request.parts) or any(new is not old for new, old in zip(parts, request.parts)):
         request.parts = parts
 
 

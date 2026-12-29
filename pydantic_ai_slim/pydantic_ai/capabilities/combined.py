@@ -19,6 +19,7 @@ from pydantic_ai._enqueue import (
     MessagesSnapshot,
     PendingMessageQueue,
     copy_said,
+    dropping_refused,
     hold_added_messages,
     hold_feedback,
     says_the_same,
@@ -1602,7 +1603,8 @@ def _make_model_request_wrap(
         held = _held_to_ceiling(cap_ctx, 'wrap_model_request')
         if held is None:
             return await cap.wrap_model_request(cap_ctx, request_context=request_context, handler=inner)
-        handler = _HeldHandler(held, inner, request_context, _RunHistory.of(cap_ctx, held))
+        history = _RunHistory.of(cap_ctx, held)
+        handler = _HeldHandler(held, inner, request_context, history)
         try:
             response = await cap.wrap_model_request(cap_ctx, request_context=request_context, handler=handler)
         except SkipModelRequest as e:
@@ -1620,7 +1622,9 @@ def _make_model_request_wrap(
             raise
         except BaseException as error:
             # An outer `wrap_model_request` can recover from an error, and the run then keeps what this one added.
-            _hold_unwinding(partial(handler.hold_added, request_context), error)
+            _hold_unwinding(
+                partial(handler.hold_added, request_context), error, request_context.messages, *history.holding
+            )
             raise
         if not any(response is returned for returned, _ in handler.returned):
             raise _writes_model_turn(held, "return a response from `wrap_model_request` other than its handler's")
@@ -2255,6 +2259,11 @@ class _RunHistory:
             messages = [message for message in messages if id(message) in self.snapshot.said]
         hold_added_messages(messages, self.snapshot, *self.held, inside=self.inside)
 
+    @property
+    def holding(self) -> tuple[list[ModelMessage], ...]:
+        """The lists a hook could have added to, for `_hold_unwinding`."""
+        return (self.history,)
+
     def snapshot_again(self) -> None:
         """Take the history as it stands now, so what a handler added to it isn't taken for the hook's."""
         self.snapshot = snapshot_messages(self.history)
@@ -2335,7 +2344,7 @@ def _run_hook_held(
         yield history
     except BaseException as error:
         # The run can recover from an error, and one driven by `iter` keeps the history the hook appended to.
-        _hold_unwinding(history.hold_added, error)
+        _hold_unwinding(history.hold_added, error, *history.holding)
         raise
     history.hold_added()
 
@@ -2368,6 +2377,8 @@ class _AttemptEdits:
     attempt: list[ModelMessage]
     attempt_snapshot: MessagesSnapshot
     history: _RunHistory
+    # The lists a hook could have added to: the request's, the attempt's and the run's history, for `_hold_unwinding`.
+    holding: tuple[list[ModelMessage], ...]
 
     @classmethod
     def held_by(
@@ -2390,7 +2401,8 @@ class _AttemptEdits:
         # the request's messages hold, so metadata that's only acted on for some calls, like `confirmed`, is checked.
         attempt_snapshot = snapshot_messages(attempt_messages)
         history = _RunHistory.of(cap_ctx, held)
-        return cls(messages, snapshot_messages(messages), attempt, attempt_snapshot, history)
+        holding = (messages, attempt_messages, *history.holding)
+        return cls(messages, snapshot_messages(messages), attempt, attempt_snapshot, history, holding)
 
     def hold_added(self, messages: list[ModelMessage] | None = None) -> None:
         """Hold what the hook added to the request's messages or the run's history, or changed in them in place.
@@ -2417,23 +2429,31 @@ def _hold_added_to(history: _RunHistory | _AttemptEdits | None) -> None:
         history.hold_added()
 
 
-def _hold_unwinding(hold: Callable[[], None], error: BaseException) -> None:
+def _hold_unwinding(hold: Callable[[], None], error: BaseException, *holding: list[ModelMessage]) -> None:
     """Hold what a hook added to the run's history, or to the request's messages, as `error` leaves the hook.
 
-    `hold` holds it, and `error` is what the hook raised or was interrupted by. A run can recover from an `Exception`,
-    so a refusal is raised in its place, as when the hook returns. A cancellation, or any other `BaseException`, is
-    the run ending, and a cancelled run's history is kept to resume from (`RunCancelled.all_messages()`), so what the
-    hook added is held all the same. A refusal mustn't replace that error, though, which the code that cancelled the
-    run waits for: it's added to the error's notes instead, and the message it refused stays as the hook left it, as it
-    does when a refusal is raised.
+    `hold` holds it, `error` is what the hook raised or was interrupted by, and `holding` are the lists of messages it
+    could have added to. A run can recover from an `Exception`, so a refusal is raised in its place, as when the hook
+    returns. A cancellation, or any other `BaseException`, is the run ending, and a cancelled run's history is kept to
+    resume from (`RunCancelled.all_messages()`), so what the hook added is held all the same. A refusal mustn't replace
+    that error, though, which the code that cancelled the run waits for: what holding would refuse is undone instead
+    (`dropping_refused`), a new `ModelResponse` removed from `holding`, and the refusal added to the error's notes.
     """
     if isinstance(error, Exception):
         hold()
         return
-    try:
-        hold()
-    except UserError as refused:
-        error.add_note(f'Holding what a capability added to the history as the run ended was refused: {refused}')
+    with dropping_refused() as dropped:
+        try:
+            hold()
+        except UserError as refused:
+            # A refusal not of what the hook added, such as of the request's instructions, which it can't undo.
+            error.add_note(f'Holding what a capability added to the history as the run ended was refused: {refused}')
+    for messages in holding if dropped.messages else ():
+        messages[:] = [message for message in messages if not any(message is d for d in dropped.messages)]
+    for refused in dropped.refusals:
+        error.add_note(
+            f'What a capability added to the history as the run ended was refused, so it was undone: {refused}'
+        )
 
 
 async def _error_hook_held(hook: Awaitable[_HookResultT], history: _RunHistory | _AttemptEdits | None) -> _HookResultT:
@@ -2446,7 +2466,8 @@ async def _error_hook_held(hook: Awaitable[_HookResultT], history: _RunHistory |
         return await hook
     except BaseException as error:
         if not isinstance(error, Exception):
-            _hold_unwinding(partial(_hold_added_to, history), error)
+            holding = () if history is None else history.holding
+            _hold_unwinding(partial(_hold_added_to, history), error, *holding)
         raise
 
 
@@ -2511,7 +2532,7 @@ async def _request_hook_held(
         raise
     except BaseException as error:
         # An outer `wrap_model_request` can recover from an error, and the run then keeps what the hook added.
-        _hold_unwinding(hold_added, error)
+        _hold_unwinding(hold_added, error, request_context.messages, *history.holding)
         raise
     if hook == 'before_model_request':
         request_context = validate_before_model_request_context(request_context)
@@ -2786,7 +2807,7 @@ async def _after_model_request_held(
         raise
     except BaseException as error:
         # An outer `wrap_model_request` can recover from an error, and the run then keeps what the hook added.
-        _hold_unwinding(hold_added, error)
+        _hold_unwinding(hold_added, error, *edits.holding)
         raise
     hold_added()
     # A durable hook's return comes back through its engine as a new object, so what the model reads is compared.
