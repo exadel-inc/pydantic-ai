@@ -120,6 +120,7 @@ from .capability_models import (
 )
 from .conftest import IsDatetime, IsStr, iter_message_parts
 from .function_model_prefix import RecordedRequest, render_anthropic_bodies
+from .restart_replay import assert_restart_reproduces_every_request
 
 _SEARCH_TOOLS_NAME = ToolSearch.function_tool_name
 
@@ -5486,43 +5487,22 @@ async def test_deferred_capability_prepare_tools_shapes_its_tools_from_the_load(
 
 
 async def test_deferred_capability_prepared_tools_survive_a_restart() -> None:
-    """A fresh agent resumed from history cut before or after the load sends the request the original run sent.
+    """A fresh agent restarted from any cut before or after the load sends the request the original run sent.
 
-    The whole request is compared: its parameters (tools, native tools, output mode, instruction parts) and, where
-    `anthropic` is installed, the body `AnthropicModel` would send, which holds the messages and instructions too.
+    The tools its `prepare_tools` hides or rewrites are prepared the same way on a restart: the restart is told the
+    same messages, tools, output configuration, instructions and settings.
 
-    Not a VCR test: a recording holds one run, and the claim compares the request a resumed run sends with the one the
-    original run sent at the same point, which no single exchange shows.
+    Not a VCR test: a recording holds one run, and the claim compares the request a restarted run sends with the one
+    the original run sent at the same point, which no single exchange shows.
     """
-    # TODO(#16815): switch to the `tests/restart_replay.py` helper once it lands.
-    original: list[RecordedRequest] = []
-
-    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        original.append(RecordedRequest(model, list(messages), info.model_settings, info.model_request_parameters))
-        return _load_refunds_then_finish(messages)
-
-    model = FunctionModel(respond)
-    result = await _redacting_refunds_agent(model, []).run('Refund me.')
-    messages = result.all_messages()
-    response_indices = [i for i, message in enumerate(messages) if isinstance(message, ModelResponse)]
-    assert len(response_indices) == len(original) == 2
-
-    # Cut right before each response, so the resumed run's first request is the one that produced it.
-    for request_index, cut in enumerate(response_indices):
-        resumed: list[RecordedRequest] = []
-
-        def respond_resumed(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-            resumed.append(
-                RecordedRequest(resumed_model, list(messages), info.model_settings, info.model_request_parameters)
-            )
-            return _load_refunds_then_finish(messages)
-
-        resumed_model = FunctionModel(respond_resumed)
-        await _redacting_refunds_agent(resumed_model, []).run(message_history=messages[:cut])
-        expected = original[request_index]
-        assert resumed[0].model_request_parameters == expected.model_request_parameters
-        assert resumed[0].model_settings == expected.model_settings
-        assert render_anthropic_bodies([resumed[0]]) == render_anthropic_bodies([expected])
+    reference = await assert_restart_reproduces_every_request(
+        lambda model: _redacting_refunds_agent(model, []),
+        lambda messages, info: _load_refunds_then_finish(messages),
+        ['Refund me.'],
+    )
+    assert [request.tool_names for request in reference.requests] == snapshot(
+        [{'load_capability', 'order_lookup'}, {'load_capability', 'order_lookup', 'refund_status'}]
+    )
 
 
 def _claimed_by(capability_id: str) -> ToolPrepareFunc[object]:
