@@ -17,7 +17,14 @@ from typing import Literal
 import pytest
 
 import pydantic_ai_pax.ui.rendering.splash
-from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, UserPromptPart
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelMessagesTypeAdapter,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    UserPromptPart,
+)
 from pydantic_ai.models import infer_model_profile
 from pydantic_ai.profiles import ModelProfile
 from pydantic_ai_harness.step_persistence import ContinuableSnapshot, RunRecord, SqliteStepStore, StepEvent
@@ -283,45 +290,56 @@ def test_sessions_compact_stores_old_checkpoints_once(
         assert conn.execute('SELECT messages FROM snapshots').fetchall() == [('{"stored_messages": 0}',)]
 
 
-@pytest.mark.parametrize('inline', [False, True], ids=['deltas-only', 'both'])
+@pytest.mark.parametrize('inline', [False, True], ids=['full-references', 'inline'])
 def test_sessions_compact_rewrites_full_reference_snapshots_as_deltas(run_cli: CliRunner, inline: bool) -> None:
-    """Not a VCR test: local CLI and SQLite state, with no provider request to record."""
+    """Not a VCR test: local CLI and SQLite state, with no provider request to record.
+
+    A run saved before deltas references its whole history from every snapshot; one saved before Pax 0.58 holds it
+    inline. Either way, one `pax sessions compact` leaves the run stored as deltas.
+    """
     database = config_dir() / 'sessions.db'
     store = SqliteStepStore(database=database, media_store=None)
-
-    async def save_whole_history() -> None:
-        history: list[ModelMessage] = []
-        for turn in range(3):
-            history = [
-                *history,
+    histories: list[list[ModelMessage]] = []
+    for turn in range(3):
+        histories.append(
+            [
+                *(histories[-1] if histories else []),
                 ModelRequest(parts=[UserPromptPart(content=f'question {turn}')]),
                 ModelResponse(parts=[TextPart(content=f'answer {turn}')]),
             ]
+        )
+
+    async def save_whole_histories() -> None:
+        for turn, history in enumerate(histories):
             # A direct save references the whole history, as every save did before deltas.
             await store.save_snapshot(ContinuableSnapshot(run_id='r1', step_index=turn, messages=history))
 
-    asyncio.run(save_whole_history())
-    with closing(sqlite3.connect(database)) as conn, conn:
-        before = conn.execute('SELECT COUNT(*) FROM snapshot_message_refs').fetchone()[0]
-        if inline:
-            # And a checkpoint of another run as Pax saved it before 0.58, so both passes have something to report.
-            conn.execute(
+    if inline:
+        asyncio.run(store.latest_snapshot(run_id='r1'))
+        with closing(sqlite3.connect(database)) as conn, conn:
+            conn.executemany(
                 'INSERT INTO snapshots (run_id, step_index, timestamp, messages) VALUES (?, ?, ?, ?)',
-                ('r0', 0, '2026-01-01T00:00:00+00:00', '[]'),
+                [
+                    ('r1', turn, '2026-01-01T00:00:00+00:00', ModelMessagesTypeAdapter.dump_json(history).decode())
+                    for turn, history in enumerate(histories)
+                ],
             )
+    else:
+        asyncio.run(save_whole_histories())
 
     result = run_cli('sessions', 'compact')
     assert result.returncode == 0
-    stored = 'Stored checkpoints and messages compacted: 1. ' if inline else ''
+    stored = 'Stored checkpoints and messages compacted: 3. ' if inline else ''
     assert result.stdout == (
         f'{stored}Snapshots rewritten as deltas of later ones: 2. To return the freed space to the disk, close every '
         f"Pax and run `sqlite3 sessions.db 'VACUUM'` in {database.parent}.\n"
     )
+    # Only the newest snapshot keeps a reference per message; the earlier ones share its prefix.
     with closing(sqlite3.connect(database)) as conn:
-        assert conn.execute('SELECT COUNT(*) FROM snapshot_message_refs').fetchone()[0] < before
+        assert conn.execute('SELECT COUNT(*) FROM snapshot_message_refs').fetchone()[0] == len(histories[-1])
     # The compacted run still reads back whole, and a second pass finds nothing to do.
-    snap = asyncio.run(store.latest_snapshot(run_id='r1'))
-    assert snap is not None and len(snap.messages) == 6
+    snapshots = asyncio.run(store.list_snapshots(run_id='r1'))
+    assert [snapshot.messages for snapshot in snapshots] == histories
     assert run_cli('sessions', 'compact').stdout == 'Nothing to compact.\n'
 
 
