@@ -2454,6 +2454,36 @@ async def test_a_conversation_can_branch_back_to_a_branch_it_left() -> None:
     assert (record.head_id, record.branches) == (original[-1].id, [edited_tip])
 
 
+async def test_branching_back_to_a_paused_branch_restores_what_it_waits_on() -> None:
+    store = InMemoryConversationStore()
+    agent = Agent(TestModel(), output_type=[str, DeferredToolRequests])
+
+    @agent.tool_plain(requires_approval=True)
+    def delete_file(path: str) -> str:
+        return 'deleted'  # pragma: no cover
+
+    await store.save(await agent.run('delete x'))
+    [record] = await store.read_records()
+    loaded = await store.load(record.conversation_id)
+    assert loaded is not None and loaded.deferred_tool_requests is not None
+    paused_tip = record.head_id
+
+    away = await store.branch(loaded.conversation_id, at=1, expected_revision=loaded.revision)
+    assert away.deferred_tool_requests is None
+    await store.save(await Agent(TestModel()).run('another question', conversation=away))
+    record = await store.read_record(loaded.conversation_id)
+    assert record is not None and record.branches == [paused_tip]
+
+    back = await store.branch(loaded.conversation_id, from_entry=paused_tip, expected_revision=record.revision)
+
+    assert back.messages == loaded.messages
+    assert back.deferred_tool_requests == loaded.deferred_tool_requests
+    reloaded = await store.load(loaded.conversation_id)
+    assert reloaded is not None and reloaded.deferred_tool_requests == loaded.deferred_tool_requests
+    record = await store.read_record(loaded.conversation_id)
+    assert record is not None and record.branch_deferred_tool_requests == {}
+
+
 async def test_branching_needs_exactly_one_known_point() -> None:
     store = InMemoryConversationStore()
     stored = await _stored_conversation(store, turns=1)

@@ -133,6 +133,15 @@ class ConversationRecord:
     [`branch`][pydantic_ai.conversation_store.ConversationStore.branch] back to one with `from_entry`.
     """
 
+    branch_deferred_tool_requests: dict[str, DeferredToolRequests] = dataclasses.field(
+        default_factory=dict[str, DeferredToolRequests]
+    )
+    """The tool calls each of the [`branches`][pydantic_ai.conversation_store.ConversationRecord.branches] was waiting on when the conversation left it, by its last entry.
+
+    [`branch`][pydantic_ai.conversation_store.ConversationStore.branch] restores them as the
+    conversation's `deferred_tool_requests` when it moves back to that entry.
+    """
+
     revision: str = dataclasses.field(default_factory=lambda: str(uuid7()))
     """A token that changes on every save, so concurrent writers can't overwrite each other unnoticed.
 
@@ -177,6 +186,14 @@ def _in_scope(record: ConversationRecord | None, scope: str | None) -> bool:
 def _left(branches: list[str], tip: str) -> list[str]:
     """`branches` with `tip`, the last entry of a history a conversation left, recorded as the newest."""
     return [*(entry for entry in branches if entry != tip), tip]
+
+
+def _branch_deferred(record: ConversationRecord, branches: list[str]) -> dict[str, DeferredToolRequests]:
+    """What each of `branches` waits on: those `record` kept, plus its own history's if it's among them now."""
+    waiting = dict(record.branch_deferred_tool_requests)
+    if record.head_id is not None and record.deferred_tool_requests is not None:
+        waiting[record.head_id] = record.deferred_tool_requests
+    return {tip: requests for tip, requests in waiting.items() if tip in branches}
 
 
 def _part_count(messages: Sequence[_messages.ModelMessage]) -> int:
@@ -363,6 +380,7 @@ class ConversationStore(ABC):
             title=record.title if record is not None else None,
             metadata=record.metadata if record is not None else None,
             branches=branches,
+            branch_deferred_tool_requests=_branch_deferred(record, branches) if record is not None else {},
         )
         await self.write_record(updated, new_entries=new_entries, expected_revision=expected_revision)
         conversation.revision = updated.revision
@@ -501,11 +519,18 @@ class ConversationStore(ABC):
         if history and history[-1].id not in {entry.id for entry in kept}:
             branches = _left(branches, history[-1].id)
         head_id = kept[-1].id if kept else None
+        if head_id == record.head_id:
+            deferred_tool_requests = record.deferred_tool_requests
+        else:
+            # Only a branch's last entry gets back what it waited on: one with entries after it was answered.
+            deferred_tool_requests = record.branch_deferred_tool_requests.get(head_id) if head_id else None
+        branches = [tip for tip in branches if tip != head_id]
         branched = dataclasses.replace(
             record,
             head_id=head_id,
-            deferred_tool_requests=record.deferred_tool_requests if head_id == record.head_id else None,
-            branches=[tip for tip in branches if tip != head_id],
+            deferred_tool_requests=deferred_tool_requests,
+            branches=branches,
+            branch_deferred_tool_requests=_branch_deferred(record, branches),
             revision=str(uuid7()),
             updated_at=now_utc(),
         )
