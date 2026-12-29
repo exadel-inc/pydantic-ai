@@ -71,6 +71,54 @@ _ModelOrRejectionEvent: TypeAlias = ModelResponseStreamEvent | _messages.ModelRe
 """An event of a request step's model stream, or the one reporting that its response was rejected."""
 
 
+@dataclass
+class _StreamedTextJoiner:
+    """Puts a blank line between text parts that a built-in tool call interrupts, as `ModelResponse.text` does.
+
+    The blank line only goes before the next text in another part, so a response that ends with the call doesn't get a
+    trailing one, and text the model appends to the part before the call doesn't get one either.
+    """
+
+    _last_text_index: int | None = field(default=None, init=False)
+    _separator_due: bool = field(default=False, init=False)
+
+    def part(self, index: int, part: _messages.ModelResponsePart) -> list[tuple[str, int]]:
+        """The text to yield for a part, whether it was already retrieved or has just started streaming."""
+        match part:
+            case _messages.TextPart(content=content) if content:
+                return self._text(content, index)
+            case _messages.NativeToolCallPart():
+                self._separator_due = self._last_text_index is not None
+            case _:
+                pass
+        return []
+
+    def event(self, event: AgentStreamEvent) -> list[tuple[str, int]]:
+        """The text to yield for a streamed event."""
+        match event:
+            case _messages.PartStartEvent(index=index, part=part):
+                return self.part(index, part)
+            case _messages.PartDeltaEvent(index=index, delta=_messages.TextPartDelta(content_delta=content)) if content:
+                return self._text(content, index)
+            case _messages.ModelResponseRejectedEvent():
+                # The next attempt's response is another one: its tool call doesn't interrupt the rejected
+                # response's text.
+                self._last_text_index = None
+                self._separator_due = False
+            case _:
+                pass
+        return []
+
+    def _text(self, content: str, index: int) -> list[tuple[str, int]]:
+        items: list[tuple[str, int]] = []
+        if self._separator_due and index != self._last_text_index:
+            self._separator_due = False
+            items.append(('\n\n', index))
+        self._last_text_index = index
+        items.append((content, index))
+        return items
+
+
 @dataclass(kw_only=True)
 class AgentStream(Generic[AgentDepsT, OutputDataT]):
     _raw_stream_response: models.StreamedResponse
@@ -534,42 +582,17 @@ class AgentStream(Generic[AgentDepsT, OutputDataT]):
         # yields tuples of (text_content, part_index)
         # we don't currently make use of the part_index, but in principle this may be useful
         # so we retain it here for now to make possible future refactors simpler
-        msg = self.response
-        for i, part in enumerate(msg.parts):
-            if isinstance(part, _messages.TextPart) and part.content:
-                yield part.content, i
+        joiner = _StreamedTextJoiner()
+        for i, part in enumerate(self.response.parts):
+            for item in joiner.part(i, part):
+                yield item
 
-        last_text_index: int | None = None
         # Through `__aiter__`, which a subclass can override, and closed on the way out.
         events = aiter(self)
         try:
             async for event in events:
-                if (
-                    isinstance(event, _messages.PartStartEvent)
-                    and isinstance(event.part, _messages.TextPart)
-                    and event.part.content
-                ):
-                    last_text_index = event.index
-                    yield event.part.content, event.index
-                elif (
-                    isinstance(event, _messages.PartDeltaEvent)
-                    and isinstance(event.delta, _messages.TextPartDelta)
-                    and event.delta.content_delta
-                ):
-                    last_text_index = event.index
-                    yield event.delta.content_delta, event.index
-                elif (
-                    isinstance(event, _messages.PartStartEvent)
-                    and isinstance(event.part, _messages.NativeToolCallPart)
-                    and last_text_index is not None
-                ):
-                    # Text parts that are interrupted by a built-in tool call should not be joined together directly
-                    yield '\n\n', event.index
-                    last_text_index = None
-                elif isinstance(event, _messages.ModelResponseRejectedEvent):
-                    # The next attempt's response is another one: its tool call doesn't interrupt the rejected
-                    # response's text.
-                    last_text_index = None
+                for item in joiner.event(event):
+                    yield item
         finally:
             await _utils.aclose_if_supported(events)
 
