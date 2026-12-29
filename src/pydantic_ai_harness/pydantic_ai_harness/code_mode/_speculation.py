@@ -27,7 +27,7 @@ import asyncio
 import re
 import time
 from collections import deque
-from collections.abc import Callable, Coroutine, Generator, Sequence
+from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from typing import Annotated, Any, Generic, Literal
@@ -477,8 +477,6 @@ class SpeculationCoordinator(Generic[AgentDepsT]):
     _run_step: int | None = field(default=None, init=False)
     _tool_part_indexes: set[int] = field(default_factory=set[int], init=False)
     _unsafe_epoch: int = field(default=0, init=False)
-    _abandoned: set[asyncio.Task[None]] = field(default_factory=set[asyncio.Task[None]], init=False)
-    """Launches that outlived their cancel budget, held so they aren't garbage-collected while still running."""
 
     @contextmanager
     def unsafe_call(self) -> Generator[None]:
@@ -773,11 +771,14 @@ class SpeculationCoordinator(Generic[AgentDepsT]):
             # track work alongside the run raise here, as does a registry whose run has ended, and the
             # launch is skipped: speculation is an optimization, so the snippet's own dispatch runs cold.
             call.work = ctx.in_flight.start(
-                lambda: self._run_bounded(settle),
+                settle,
                 kind='speculative_tool_call',
                 name=original_name,
                 id=launch_id,
                 on_end='cancel',
+                # A tool that swallows the cancellation, or a `def` tool whose worker thread can't be
+                # interrupted, would otherwise hold run teardown until it returns.
+                cancel_timeout=CANCEL_TIMEOUT_SECONDS,
             )
         # Speculation is off under every durable engine, and a run's stream events arrive before its registry
         # closes, so no run reaches this.
@@ -797,27 +798,6 @@ class SpeculationCoordinator(Generic[AgentDepsT]):
                 phase=phase,
             )
         )
-
-    async def _run_bounded(self, settle: Callable[[], Coroutine[Any, Any, None]]) -> None:
-        """Run a launch so that cancelling it waits for it to stop only within `CANCEL_TIMEOUT_SECONDS`.
-
-        The registry waits for cancelled work without a deadline, and a tool that swallows the
-        cancellation, or a plain `def` tool whose worker thread can't be interrupted, would then hold
-        run teardown until it returns. The launch therefore runs as an inner task that is abandoned
-        once the budget is spent, and kept in `_abandoned` until it finishes.
-        """
-        launch = asyncio.create_task(settle())
-        try:
-            # Not `await launch`: that would forward our cancellation and then wait for it without a deadline.
-            await asyncio.wait({launch})
-        except asyncio.CancelledError:
-            launch.cancel()
-            stopped, _ = await asyncio.wait({launch}, timeout=CANCEL_TIMEOUT_SECONDS)
-            if not stopped:
-                self._abandoned.add(launch)
-                launch.add_done_callback(self._abandoned.discard)
-            raise
-        launch.result()
 
     async def _emit_settles(self, ctx: RunContext[AgentDepsT]) -> None:
         """Report launches that finished since the watcher last saw stream traffic."""

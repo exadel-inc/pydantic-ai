@@ -1351,6 +1351,7 @@ class TestSpeculationEdgeCases:
                 ],
             )
             await asyncio.wait_for(stubborn_started.wait(), timeout=5)
+            (work,) = ctx.in_flight.live(kind='speculative_tool_call')
 
             run_code_task = asyncio.create_task(
                 toolset.call_tool('run_code', {'code': code}, run_code_context(ctx, 'c1'), run_code)
@@ -1368,6 +1369,8 @@ class TestSpeculationEdgeCases:
 
         assert isinstance(result, ToolReturn)
         assert run_capability.speculation_stats.evicted == 1
+        # The registry gave up on the launch, rather than the launch stopping in time.
+        assert (work.state, work.abandoned) == ('cancelled', True)
 
 
 class TestSpeculationInFlight:
