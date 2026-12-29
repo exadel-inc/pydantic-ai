@@ -500,35 +500,35 @@ class AgentStream(Generic[AgentDepsT, OutputDataT]):
         # yields tuples of (text_content, part_index)
         # we don't currently make use of the part_index, but in principle this may be useful
         # so we retain it here for now to make possible future refactors simpler
-        msg = self.response
-        for i, part in enumerate(msg.parts):
-            if isinstance(part, _messages.TextPart) and part.content:
-                yield part.content, i
-
+        # Text parts interrupted by a built-in tool call are separated by a blank line, like `ModelResponse.text`.
+        # It's only yielded once non-empty text arrives in a new part, so a response ending in the call has none,
+        # and text that continues the same part after the call (as `FunctionModel` streams it) gets none either.
         last_text_index: int | None = None
+        separator_due = False
+        async for content, index in self._text_and_native_tool_calls():
+            if content is None:
+                separator_due = last_text_index is not None
+            elif content:
+                if separator_due and index != last_text_index:
+                    yield '\n\n', index
+                last_text_index, separator_due = index, False
+                yield content, index
+
+    async def _text_and_native_tool_calls(self) -> AsyncIterator[tuple[str | None, int]]:
+        """Yield `(content, part_index)` for the text already retrieved and received, and `(None, part_index)` for each built-in tool call."""
+        for i, part in enumerate(self.response.parts):
+            if isinstance(part, _messages.TextPart):
+                yield part.content, i
+            elif isinstance(part, _messages.NativeToolCallPart):
+                yield None, i
         async for event in self:
-            if (
-                isinstance(event, _messages.PartStartEvent)
-                and isinstance(event.part, _messages.TextPart)
-                and event.part.content
-            ):
-                last_text_index = event.index
-                yield event.part.content, event.index
-            elif (
-                isinstance(event, _messages.PartDeltaEvent)
-                and isinstance(event.delta, _messages.TextPartDelta)
-                and event.delta.content_delta
-            ):
-                last_text_index = event.index
+            if isinstance(event, _messages.PartStartEvent):
+                if isinstance(event.part, _messages.TextPart):
+                    yield event.part.content, event.index
+                elif isinstance(event.part, _messages.NativeToolCallPart):
+                    yield None, event.index
+            elif isinstance(event, _messages.PartDeltaEvent) and isinstance(event.delta, _messages.TextPartDelta):
                 yield event.delta.content_delta, event.index
-            elif (
-                isinstance(event, _messages.PartStartEvent)
-                and isinstance(event.part, _messages.NativeToolCallPart)
-                and last_text_index is not None
-            ):
-                # Text parts that are interrupted by a built-in tool call should not be joined together directly
-                yield '\n\n', event.index
-                last_text_index = None
 
     def __aiter__(self) -> AsyncIterator[AgentStreamEvent]:
         """Stream [`AgentStreamEvent`][pydantic_ai.messages.AgentStreamEvent]s, interleaving events emitted into the run's event buffer."""

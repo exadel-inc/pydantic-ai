@@ -46,6 +46,8 @@ from pydantic_ai import (
     ModelResponsePart,
     ModelResponseRejectedEvent,
     ModelResponseStreamEvent,
+    NativeToolCallPart,
+    NativeToolReturnPart,
     OutputToolCallEvent,
     OutputToolResultEvent,
     PartDeltaEvent,
@@ -97,7 +99,7 @@ from pydantic_ai.capabilities import (
 from pydantic_ai.direct import model_request_stream
 from pydantic_ai.exceptions import ApprovalRequired, CallDeferred, ModelRetry
 from pydantic_ai.models import CompletedStreamedResponse
-from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
+from pydantic_ai.models.function import AgentInfo, BuiltinToolCallsReturns, DeltaToolCall, DeltaToolCalls, FunctionModel
 from pydantic_ai.models.test import TestModel, TestStreamedResponse as ModelTestStreamedResponse
 from pydantic_ai.output import NativeOutput, OutputSpec, PromptedOutput, TextOutput, ToolOutput
 from pydantic_ai.result import AgentStream, FinalResult, RunUsage, StreamedRunResult, StreamedRunResultSync
@@ -7519,6 +7521,109 @@ async def test_run_stream_cancel_after_complete():
         await result.cancel()
         assert result.cancelled
         assert result.response.state == 'complete'
+
+
+@dataclass
+class _NativeToolBetweenTextsStream(models.StreamedResponse):
+    """Streams text, a built-in tool call and its return, then more text in a new part, like a provider does."""
+
+    before: tuple[str, ...] = ()
+    after: tuple[str, ...] = ()
+
+    async def _get_event_iterator(self) -> AsyncIterator[ModelResponseStreamEvent]:
+        for chunk in self.before:
+            for event in self._parts_manager.handle_text_delta(vendor_part_id='before', content=chunk):
+                yield event
+        yield self._parts_manager.handle_part(
+            vendor_part_id='call', part=NativeToolCallPart(tool_name='web_search', args={}, tool_call_id='c1')
+        )
+        yield self._parts_manager.handle_part(
+            vendor_part_id='return',
+            part=NativeToolReturnPart(tool_name='web_search', content='found', tool_call_id='c1'),
+        )
+        for chunk in self.after:
+            for event in self._parts_manager.handle_text_delta(vendor_part_id='after', content=chunk):
+                yield event
+
+    async def close_stream(self) -> None:
+        pass
+
+    @property
+    def model_name(self) -> str:
+        return 'native-tool'
+
+    @property
+    def provider_name(self) -> str:
+        return 'native-tool'
+
+    @property
+    def provider_url(self) -> str | None:
+        return None
+
+    @property
+    def timestamp(self) -> _datetime:
+        return _datetime.now(tz=datetime.UTC)
+
+
+@dataclass
+class _NativeToolBetweenTextsModel(TestModel):
+    before: tuple[str, ...] = ()
+    after: tuple[str, ...] = ()
+
+    @asynccontextmanager
+    async def request_stream(
+        self,
+        messages: list[ModelMessage],
+        model_settings: models.ModelSettings | None,
+        model_request_parameters: models.ModelRequestParameters,
+        run_context: RunContext[Any] | None = None,
+    ) -> AsyncGenerator[models.StreamedResponse]:
+        yield _NativeToolBetweenTextsStream(model_request_parameters, before=self.before, after=self.after)
+
+
+async def _function_model_text_around_native_tool(
+    messages: list[ModelMessage], info: AgentInfo
+) -> AsyncIterator[str | BuiltinToolCallsReturns]:
+    yield 'Searching.'
+    yield {1: NativeToolCallPart(tool_name='web_search', args={}, tool_call_id='c1')}
+    yield {2: NativeToolReturnPart(tool_name='web_search', content='found', tool_call_id='c1')}
+    yield 'Found it.'
+
+
+@pytest.mark.parametrize('delta', [True, False])
+@pytest.mark.parametrize(
+    'model,expected',
+    [
+        pytest.param(
+            lambda: _NativeToolBetweenTextsModel(before=('Searching.',), after=('Found it.',)),
+            'Searching.\n\nFound it.',
+            id='text-read-before-stream-text',
+        ),
+        pytest.param(
+            lambda: _NativeToolBetweenTextsModel(before=('Searching', ' now.'), after=('Found', ' it.')),
+            'Searching now.\n\nFound it.',
+            id='text-streamed-across-chunks',
+        ),
+        pytest.param(
+            lambda: _NativeToolBetweenTextsModel(before=('Searching', ' now.')),
+            'Searching now.',
+            id='response-ends-with-call',
+        ),
+        pytest.param(
+            lambda: FunctionModel(stream_function=_function_model_text_around_native_tool),
+            'Searching.Found it.',
+            id='function-model-continues-same-part',
+        ),
+    ],
+)
+async def test_stream_text_around_native_tool_call_matches_response_text(
+    model: Callable[[], models.Model], expected: str, delta: bool
+):
+    """Text split by a built-in tool call streams as `response.text` joins it: a blank line only between separate parts."""
+    async with Agent(model()).run_stream('go') as result:
+        texts = [text async for text in result.stream_text(delta=delta, debounce_by=None)]
+        assert result.response.text == expected
+    assert (''.join(texts) if delta else texts[-1]) == expected
 
 
 @dataclass
