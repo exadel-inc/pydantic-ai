@@ -47,6 +47,8 @@ from pydantic_ai import (
     ModelResponsePart,
     ModelResponseRejectedEvent,
     ModelResponseStreamEvent,
+    NativeToolCallPart,
+    NativeToolReturnPart,
     OutputToolCallEvent,
     OutputToolResultEvent,
     PartDeltaEvent,
@@ -6969,6 +6971,87 @@ async def test_run_stream_cancellation_is_not_masked_by_usage_limit_of_response_
     assert response.parts == [TextPart('substitute')]
     # The response's usage still counts towards the run, though it's over the limit.
     assert run_usages == snapshot([RunUsage(output_tokens=1000, requests=1)])
+
+
+@dataclass
+class _NativeSearchStreamedResponse(models.StreamedResponse):
+    """'Searching now.' in two chunks, a built-in web search call and its return, then `after` under `after_vendor_id`."""
+
+    after: list[str] = field(default_factory=list[str])
+    after_vendor_id: str = 'after'
+
+    async def _get_event_iterator(self) -> AsyncIterator[ModelResponseStreamEvent]:
+        for chunk in ['Searching', ' now.']:
+            for event in self._parts_manager.handle_text_delta(vendor_part_id='before', content=chunk):
+                yield event
+        yield self._parts_manager.handle_part(
+            vendor_part_id='call', part=NativeToolCallPart(tool_name='web_search', args={}, tool_call_id='c1')
+        )
+        yield self._parts_manager.handle_part(
+            vendor_part_id='return',
+            part=NativeToolReturnPart(tool_name='web_search', content='found', tool_call_id='c1'),
+        )
+        for chunk in self.after:
+            for event in self._parts_manager.handle_text_delta(vendor_part_id=self.after_vendor_id, content=chunk):
+                yield event
+
+    async def close_stream(self) -> None:
+        pass
+
+    @property
+    def model_name(self) -> str:
+        return 'native-search'
+
+    @property
+    def provider_name(self) -> str:
+        return 'test'
+
+    @property
+    def provider_url(self) -> None:
+        return None
+
+    @property
+    def timestamp(self) -> _datetime:
+        return _datetime(2026, 1, 1, tzinfo=datetime.UTC)
+
+
+@pytest.mark.parametrize('delta', [True, False])
+@pytest.mark.parametrize(
+    'after,after_vendor_id,expected',
+    [
+        pytest.param(['Found it.'], 'after', 'Searching now.\n\nFound it.', id='text-in-new-part'),
+        pytest.param(['Found it.'], 'before', 'Searching now.Found it.', id='text-appended-to-earlier-part'),
+        pytest.param([], 'after', 'Searching now.', id='call-ends-response'),
+    ],
+)
+async def test_stream_text_separates_text_around_native_tool_call(
+    delta: bool, after: list[str], after_vendor_id: str, expected: str
+):
+    """`stream_text()` matches `response.text` when a built-in tool call splits the text.
+
+    `run_stream` reads the first chunk before `stream_text()` starts, and that text still counts as seen. The blank line
+    only goes before text in a new part, so a response that ends with the call has no trailing one.
+    """
+
+    class NativeSearchModel(FunctionModel):
+        @asynccontextmanager
+        async def request_stream(
+            self,
+            messages: list[ModelMessage],
+            model_settings: models.ModelSettings | None,
+            model_request_parameters: models.ModelRequestParameters,
+            run_context: RunContext[Any] | None = None,
+        ) -> AsyncGenerator[models.StreamedResponse]:
+            _, params = self.prepare_request(model_settings, model_request_parameters)
+            yield _NativeSearchStreamedResponse(
+                model_request_parameters=params, after=after, after_vendor_id=after_vendor_id
+            )
+
+    model = NativeSearchModel(lambda _messages, _info: ModelResponse(parts=[]))
+    async with Agent(model).run_stream('go') as result:
+        texts = [text async for text in result.stream_text(delta=delta, debounce_by=None)]
+
+    assert (''.join(texts) if delta else texts[-1]) == expected == result.response.text
 
 
 @pytest.mark.parametrize('delta', [True, False])
