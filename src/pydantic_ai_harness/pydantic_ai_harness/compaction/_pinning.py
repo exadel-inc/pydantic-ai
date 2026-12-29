@@ -15,7 +15,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal, overload
 
-from pydantic_ai._capability_loads import surviving_parts
+from pydantic_ai._capability_loads import run_surviving_parts, surviving_parts
 from pydantic_ai.framing import register_tag
 from pydantic_ai.messages import (
     CapabilityPart,
@@ -95,11 +95,12 @@ def is_pinned(part: object) -> bool:
     )
 
 
-def collect_pinned(messages: Sequence[ModelMessage]) -> list[ModelRequestPart]:
+def collect_pinned(messages: Sequence[ModelMessage], run_id: str | None = None) -> list[ModelRequestPart]:
     """Return every pinned part found across *messages*, in order.
 
-    Of the capability parts that survive compaction, only the latest of each key since the latest compaction, the one
-    core would add again: it supersedes the earlier ones, and one before a compaction is no longer seen by the model.
+    Of the capability parts that survive compaction, only the latest of each key since the latest compaction that core
+    would add again in the run *run_id*, as core would add it: it supersedes the earlier ones, one before a compaction is
+    no longer seen by the model, and one whose kind's `lifetime` is `'run'` is kept only in the run that recorded it.
     For each `Memory` scope and capability without a policy-bearing snapshot in that window, keep the last snapshot
     stored by an earlier release.
     """
@@ -107,10 +108,14 @@ def collect_pinned(messages: Sequence[ModelMessage]) -> list[ModelRequestPart]:
         part for message in messages if isinstance(message, ModelRequest) for part in message.parts if is_pinned(part)
     ]
     survivors = surviving_parts(messages)
-    latest = {id(part) for part in survivors}
-    latest.update(_legacy_snapshot_ids(messages, survivors))
+    # Each latest part as core would add it again in this run, by the part it was found as.
+    live = {part.record_id: part for part in run_surviving_parts(messages, run_id)}
+    latest = {id(part): live[part.record_id] for part in survivors if part.record_id in live}
+    legacy = _legacy_snapshot_ids(messages, survivors)
     return [
-        part for part in parts if id(part) in latest or not (keeps_latest(part) or isinstance(part, MemorySnapshotPart))
+        latest.get(id(part), part)
+        for part in parts
+        if id(part) in latest or id(part) in legacy or not (keeps_latest(part) or isinstance(part, MemorySnapshotPart))
     ]
 
 
@@ -153,6 +158,7 @@ def reinject_pinned(
     *,
     protected_tail: int = 0,
     insert_at: int | None = None,
+    run_id: str | None = None,
 ) -> list[ModelMessage]:
     """Re-inject any pinned parts from *original* that *compacted* dropped.
 
@@ -161,12 +167,13 @@ def reinject_pinned(
     compaction-part messages, so they sit near the top of the surviving history. A no-op when *original* has
     no pins or all pins survived, so it is always safe to call. `protected_tail` bounds
     insertion to the prefix before that many unchanged trailing messages. `insert_at` places the
-    recovered pins at that index instead, for a strategy whose leading messages must stay as they were.
+    recovered pins at that index instead, for a strategy whose leading messages must stay as they were. `run_id` is the
+    run compacting: a capability part whose kind's `lifetime` is `'run'` is re-injected only in the run that recorded it.
     """
-    pinned = collect_pinned(original)
+    pinned = collect_pinned(original, run_id)
     if not pinned:
         return compacted
-    surviving = collect_pinned(compacted)
+    surviving = collect_pinned(compacted, run_id)
     missing: list[ModelRequestPart] = []
     for part in pinned:
         for index, survivor in enumerate(surviving):

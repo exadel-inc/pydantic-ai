@@ -613,6 +613,7 @@ class RelevanceCompaction(MigratesLegacySummaries[AgentDepsT], AbstractCapabilit
             [with_part(current, part), *added, *retained],
             protected_tail=len(tail),
             insert_at=1 + len(added),
+            run_id=ctx.run_id,
         )
         return handler_result(self.strategy_id, request, compacted, part, usage=sum_usage(usages) if usages else None)
 

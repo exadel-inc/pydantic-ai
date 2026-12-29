@@ -354,7 +354,9 @@ class ResetCompaction(MigratesLegacySummaries[AgentDepsT], AbstractCapability[Ag
         notice = await self._notice_parts(ctx, facts, kept_responses=sum(isinstance(m, ModelResponse) for m in tail))
         kept = [*head, *turns, *tail]
         parts: list[ModelRequestPart] = [*current_standing(standing, messages, kept), part, *notice]
-        compacted = reinject_pinned(messages, [ModelRequest(parts=parts), *head, *turns, *tail], insert_at=1)
+        compacted = reinject_pinned(
+            messages, [ModelRequest(parts=parts), *head, *turns, *tail], insert_at=1, run_id=ctx.run_id
+        )
         return handler_result(self.strategy_id, request, compacted, part)
 
     def _kept_turns(self, messages: list[ModelMessage], cutoff: int, first: ModelRequest | None) -> list[ModelRequest]:

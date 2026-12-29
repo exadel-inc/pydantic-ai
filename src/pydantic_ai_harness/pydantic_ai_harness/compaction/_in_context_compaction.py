@@ -315,7 +315,7 @@ class InContextCompaction(MigratesLegacySummaries[AgentDepsT], AbstractCapabilit
         part = CompactionPart(content=record.render(), own_model=True)
         tail = messages[kept_from:]
         compacted = [with_part(current_standing(standing, messages, tail), part), *tail]
-        compacted = reinject_pinned(messages, compacted, protected_tail=len(tail))
+        compacted = reinject_pinned(messages, compacted, protected_tail=len(tail), run_id=ctx.run_id)
         result = handler_result(self.strategy_id, request, compacted, part, usage=response.usage)
         if not (is_manual(request.reason) or is_smaller(ctx, self.strategy_id, messages, result, None)):
             _count_unused(ctx, response)
