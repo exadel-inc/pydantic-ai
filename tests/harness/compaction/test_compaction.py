@@ -6429,6 +6429,17 @@ class _ModePart(
     slot: str
 
 
+@dataclass(kw_only=True)
+class _LoadedFilesPart(
+    DataCapabilityPart[str],
+    namespace='test_pinning',
+    name='loaded_files',
+    tag='pinning_loaded_files',
+    compaction_survival=CompactionSurvival(keep_latest_by=(), lifetime='run'),
+):
+    pass
+
+
 def _boards(messages: list[ModelMessage]) -> list[str]:
     return [
         f'{part.board_id}: {part.content}'
@@ -6471,6 +6482,34 @@ class TestSurvivingPartsArePinned:
         assert _boards(result) == ['a: a2', 'b: b1']
         assert [len(_boards([message])) for message in result] == [0, 2, 0]
         assert isinstance(result[0], ModelRequest) and isinstance(result[0].parts[0], CompactionPart)
+
+    @pytest.mark.parametrize('strategy', ['sliding_window', 'summarizing'])
+    @pytest.mark.parametrize('run_id', ['first', 'second'], ids=['own-run', 'later-run'])
+    async def test_a_run_scoped_part_is_kept_only_in_the_run_that_recorded_it(self, strategy: str, run_id: str) -> None:
+        """A part of a kind whose `lifetime` is `'run'` is kept, carrying its run, only by a compaction in that run."""
+        compaction: AbstractCapability[None] = (
+            SlidingWindowCompaction(keep_messages=1, preserve_first_user_message=False)
+            if strategy == 'sliding_window'
+            else SummarizingCompaction(model=_recording_summarizer([]), keep_messages=1)
+        )
+        history: list[ModelMessage] = [
+            ModelRequest(
+                parts=[
+                    UserPromptPart('start'),
+                    _BoardPart(board_id='a', content='a1', source=ModelSource('model')),
+                    _LoadedFilesPart(content='files', source=OperatorSource()),
+                ],
+                run_id='first',
+            ),
+            _assistant('x'),
+            _user('go'),
+        ]
+
+        result = await handled(compaction, history, run_id=run_id)
+
+        assert _boards(result) == ['a: a1']
+        files = [part for message in result for part in message.parts if isinstance(part, _LoadedFilesPart)]
+        assert [part.origin_run_id for part in files] == (['first'] if run_id == 'first' else [])
 
     @pytest.mark.parametrize('legacy', [False, True])
     async def test_the_latest_part_is_the_one_created_last_not_the_one_found_last(self, legacy: bool) -> None:

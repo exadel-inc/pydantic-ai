@@ -844,7 +844,7 @@ class SummarizingCompaction(MigratesLegacySummaries[AgentDepsT], AbstractCapabil
         current = current_standing(system_parts, messages, [*extra, *preserved])
         standing: list[ModelMessage] = [ModelRequest(parts=current)] if current else []
         result: list[ModelMessage] = [*standing, summary_message, *extra, *preserved]
-        result = reinject_pinned(messages, result, protected_tail=len(preserved))
+        result = reinject_pinned(messages, result, protected_tail=len(preserved), run_id=ctx.run_id)
         if self.receipts:
             result = self._insert_receipt(summary_message, to_summarize, result, ctx, protected_tail=len(preserved))
         part = summary_message.parts[0]

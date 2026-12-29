@@ -512,15 +512,13 @@ def keep_surviving_parts(
     it: its `origin_run_id`, or else the `run_id` of the message it's in. A part added again carries its run as its
     `origin_run_id`, so it keeps it wherever it ends up. Any other part is added again as the same object.
     """
-    origins = _origin_run_ids(original)
     window = post_compaction_window(compacted)
     kept = {part.record_id for message in window for part in message.parts if isinstance(part, CapabilityPart)}
     newest = {part._compaction_survival_key(): part for part in surviving_parts([*window, *upcoming])}  # pyright: ignore[reportPrivateUsage]
     dropped = [
         part
-        for part in surviving_parts(original)
+        for part in run_surviving_parts(original, run_id)
         if part.record_id not in kept
-        and _lives_on(part, origins.get(part.record_id), run_id)
         and not (
             (superseding := newest.get(part._compaction_survival_key())) is not None  # pyright: ignore[reportPrivateUsage]
             and _created_order(superseding) >= _created_order(part)
@@ -528,9 +526,22 @@ def keep_surviving_parts(
     ]
     if not dropped:
         return compacted
-    restored = [_with_origin_run_id(part, origins.get(part.record_id)) for part in dropped]
     index = _insert_index(compacted, kept_from)
-    return [*compacted[:index], ModelRequest(parts=[*restored]), *compacted[index:]]
+    return [*compacted[:index], ModelRequest(parts=[*dropped]), *compacted[index:]]
+
+
+def run_surviving_parts(messages: Sequence[ModelMessage], run_id: str | None) -> list[CapabilityPart]:
+    """The `surviving_parts` of *messages* still kept across compaction in the run *run_id*, as they'd be added again.
+
+    A part of a kind whose `lifetime` is `'run'` is kept only in the run that recorded it (see `_lives_on`), and comes
+    back carrying that run as its `origin_run_id`. Any other part comes back as the same object.
+    """
+    origins = _origin_run_ids(messages)
+    return [
+        _with_origin_run_id(part, origins.get(part.record_id))
+        for part in surviving_parts(messages)
+        if _lives_on(part, origins.get(part.record_id), run_id)
+    ]
 
 
 def _with_origin_run_id(part: CapabilityPart, origin_run_id: str | None) -> CapabilityPart:

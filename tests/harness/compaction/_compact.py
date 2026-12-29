@@ -35,13 +35,14 @@ async def handled(
     focus: str | None = None,
     reason: CompactionReason = 'manual',
     usage: RunUsage | None = None,
+    run_id: str | None = None,
 ) -> list[ModelMessage]:
     """*messages*, ending with the request being answered, as *strategy*'s `compact_history` hook compacts them.
 
     The hook as core calls it, for tests of exactly which messages a strategy keeps.
     """
     model = model if model is not None else TestModel()
-    ctx = RunContext[None](deps=None, model=model, usage=usage if usage is not None else RunUsage())
+    ctx = RunContext[None](deps=None, model=model, usage=usage if usage is not None else RunUsage(), run_id=run_id)
     request = CompactionRequest(
         reason=reason,
         focus=focus,

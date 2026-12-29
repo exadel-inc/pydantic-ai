@@ -137,7 +137,7 @@ class SlidingWindowCompaction(MigratesLegacySummaries[AgentDepsT], AbstractCapab
         tail = messages[cutoff:]
         part = CompactionPart(content=self._note(ctx, dropped), kind='truncation')
         compacted = [with_part(current_standing(standing, messages, [*head, *tail]), part), *head, *tail]
-        compacted = reinject_pinned(messages, compacted, protected_tail=len(tail))
+        compacted = reinject_pinned(messages, compacted, protected_tail=len(tail), run_id=ctx.run_id)
         return handler_result(self.strategy_id, request, compacted, part)
 
     def _note(self, ctx: RunContext[AgentDepsT], dropped: list[ModelMessage]) -> str:
