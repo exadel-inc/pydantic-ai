@@ -62,7 +62,7 @@ CONTROLS: tuple[ControlBinding, ...] = (
     ControlBinding(action='stop-editing', keys=('escape',), contexts=('composer',), description='stop editing'),
     ControlBinding(action='steer-next', keys=('ctrl-n',), contexts=('composer',), description='steer next'),
     ControlBinding(action='task-background', keys=('ctrl-b',), contexts=('tasks',), description='background'),
-    ControlBinding(action='task-stop', keys=('ctrl-x',), contexts=('tasks',), description='stop'),
+    ControlBinding(action='task-stop', keys=('ctrl-x',), contexts=('tasks', 'composer'), description='stop'),
     ControlBinding(action='task-resume', keys=('ctrl-r',), contexts=('tasks',), description='resume'),
     ControlBinding(action='task-move', keys=('up', 'down'), contexts=('tasks',), description='tasks'),
     ControlBinding(action='select', keys=('enter',), contexts=('choice',), description='select'),
@@ -136,14 +136,15 @@ class ControlHints:
         return fit_hints([self.hint(action).render() for action in actions], width=width)
 
 
-def fit_hints(hints: Sequence[str], *, width: int, separator: str = ' - ') -> str:
-    """Join as many leading hints as fit, measuring terminal columns rather than code points."""
+def fit_hints(hints: Sequence[str], *, width: int, separator: str = ' - ', last: str = '') -> str:
+    """Join as many leading hints as fit before `last`, which always shows, measuring terminal columns rather than code points."""
     shown: list[str] = []
+    tail = [last] if last else []
     for hint in hints:
-        if visible_length(separator.join([*shown, hint])) > width:
+        if visible_length(separator.join([*shown, hint, *tail])) > width:
             break
         shown.append(hint)
-    return separator.join(shown)
+    return separator.join([*shown, *tail])
 
 
 def scrolled_hint(*, width: int, keyboard: KeyboardLabels) -> str:
