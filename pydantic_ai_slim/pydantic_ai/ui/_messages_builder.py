@@ -10,6 +10,7 @@ from pydantic_ai.messages import (
     ModelRequestPart,
     ModelResponse,
     ModelResponsePart,
+    SpeechPart,
     _is_request_compaction_part,  # pyright: ignore[reportPrivateUsage]
 )
 
@@ -54,6 +55,9 @@ class MessagesBuilder:
         if isinstance(part, CompactionPart):
             # A provider's compaction part belongs to its response; one no provider produced, to a request.
             to_request = _is_request_compaction_part(part)
+        elif isinstance(part, SpeechPart):
+            # Speech goes in either message; the speaker decides which.
+            to_request = part.speaker == 'user'
         else:
             to_request = isinstance(part, get_union_args(ModelRequestPart))
         if to_request:
