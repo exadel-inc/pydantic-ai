@@ -14,10 +14,10 @@ from pydantic_ai_harness.planning import (
     PlanCreatedEvent,
     PlanDeletedEvent,
     PlanItem,
-    Planning,
     PlanUpdatedEvent,
     TaskStatus,
 )
+from pydantic_ai_pax.builtin_plugins.planning import run_planning
 from pydantic_ai_pax.builtin_plugins.run_waits import RunWaits, RunWaitsCapability
 from pydantic_ai_pax.plugins import (
     ConversationChanged,
@@ -34,6 +34,7 @@ from pydantic_ai_pax.plugins import (
 )
 from pydantic_ai_pax.plugins.process_plugins import LiveRuntime, handled_session
 from pydantic_ai_pax.plugins.sign_in import SIGNING_IN
+from pydantic_ai_pax.runtime.session import Session
 from pydantic_ai_pax.ui.terminal_osc import (
     RESTORE_TITLE,
     SAVE_TITLE,
@@ -144,6 +145,8 @@ class _Status:
     settings: TerminalStatusSettings
     conversation_id: str
     conversation_title: str | None = None
+    user_titled: Callable[[], bool] = lambda: False
+    """Whether the user typed `conversation_title`, which then stays on the tab instead of plan steps."""
     turns: int = 0
     waits: RunWaits = field(init=False)
     plan_items: tuple[PlanItem, ...] = ()
@@ -205,7 +208,7 @@ class _Status:
         return ProgressState.CLEAR, None
 
     def _desired_title(self) -> str | None:
-        if self.turns:
+        if self.turns and not self.user_titled():
             for item in self.plan_items:
                 if item.status is TaskStatus.in_progress:
                     return item.active_form or item.content
@@ -264,7 +267,7 @@ class _PlanProgress(AbstractCapability[None]):
     async def before_run(self, ctx: RunContext[None]) -> None:
         if ctx.conversation_id is not None and ctx.conversation_id != self.status.conversation_id:
             return
-        owner = next((cap for cap in ctx.capabilities.values() if isinstance(cap, Planning)), None)
+        owner = run_planning(ctx)
         if owner is not None and (items := tuple(await owner.resolve_store(ctx).get_items())):
             self.status.plan_items = items
             self.status.report(include_status=False)
@@ -275,7 +278,7 @@ class _PlanProgress(AbstractCapability[None]):
     ) -> None:
         if ctx.conversation_id is not None and ctx.conversation_id != self.status.conversation_id:
             return
-        if isinstance(owner := ctx.capabilities.get(event.capability_id or ''), Planning):
+        if (owner := run_planning(ctx)) is not None:
             self.status.plan_items = tuple(await owner.resolve_store(ctx).get_items())
             self.status.report(include_status=False)
 
@@ -286,6 +289,8 @@ class TerminalStatusPlugin(Plugin[TerminalStatusSettings]):
     Turns can overlap, as a `/fork` runs beside the foreground, so the state is derived from every open
     turn, question, approval, and plan rather than from the latest event alone.
     """
+
+    shapes_context = False
 
     requires = {
         'status': [OSC_SETTINGS_FEATURE],
@@ -300,8 +305,13 @@ class TerminalStatusPlugin(Plugin[TerminalStatusSettings]):
             settings=settings,
             conversation_id=host.conversation.conversation_id,
             conversation_title=host.conversation.title,
+            user_titled=self._user_titled,
         )
         self._unlisten: Callable[[], None] = lambda: None
+
+    def _user_titled(self) -> bool:
+        conversation = self.host.conversation
+        return isinstance(conversation, Session) and conversation.user_titled
 
     def get_capabilities(self) -> Sequence[AgentCapability[None]]:
         return (RunWaitsCapability(self._status.waits), _PlanProgress(self._status))

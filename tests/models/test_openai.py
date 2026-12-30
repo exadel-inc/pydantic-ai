@@ -63,6 +63,7 @@ from pydantic_ai.direct import model_request as direct_model_request
 from pydantic_ai.exceptions import (
     ContentFilterError,
     ModelEmptyResponseError,
+    ModelFeatureUnsupportedError,
     ModelInvalidResponseError,
     OutputTokenLimitExceeded,
 )
@@ -817,6 +818,23 @@ async def test_openai_service_tier_ultrafast_rejected_on_chat(allow_model_reques
     model = OpenAIChatModel('gpt-6.1-sol', provider=OpenAIProvider(api_key=openai_api_key))
     with pytest.raises(ModelHTTPError, match='Invalid service_tier argument'):
         await Agent(model).run('Say hi.', model_settings=OpenAIChatModelSettings(openai_service_tier='ultrafast'))
+
+
+@pytest.mark.vcr(additional_matchers=['body'])
+async def test_openai_chat_tool_name_outside_charset_hint(allow_model_requests: None, openai_api_key: str) -> None:
+    """OpenAI Chat rejects a dotted tool name with a 400; the error hints at the tool and how to rename it."""
+    model = OpenAIChatModel('gpt-4.1-mini', provider=OpenAIProvider(api_key=openai_api_key))
+    agent = Agent(model, tools=[Tool(lambda: 'ok', name='admin.tools.list')])
+    with pytest.raises(ModelHTTPError) as exc_info:
+        await agent.run('Call the tool.')
+
+    assert isinstance(exc_info.value, ModelRequestRejectedError)
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.hint == (
+        'This API only accepts letters, digits, `_` and `-` in a tool name, which rules out '
+        "'admin.tools.list'. Rename a tool with `name=` where it is defined or with `.renamed()` on its toolset, "
+        'or change the prefix that adds the characters'
+    )
 
 
 def test_service_tier_comes_from_response(allow_model_requests: None) -> None:
@@ -1645,12 +1663,12 @@ async def test_document_url_no_force_download_responses() -> None:
 
 async def test_audio_url_force_download_responses() -> None:
     """Test that force_download=True calls _download_item for AudioUrl in OpenAIResponsesModel."""
-    m = OpenAIResponsesModel('gpt-4.5-nano', provider=OpenAIProvider(api_key='test-key'))
+    m = OpenAIResponsesModel('gpt-6.3-astra', provider=OpenAIProvider(api_key='test-key'))
 
     with patch('pydantic_ai.models.openai._responses_model._download_item', new_callable=AsyncMock) as mock_download:
         mock_download.return_value = {
             'data': 'data:audio/mp3;base64,SUQzBAAAAAAAI1RTU0UAAAAPAAADTGF2',
-            'data_type': 'mp3',
+            'data_type': 'audio/mp3',
         }
 
         messages = [
@@ -2183,8 +2201,12 @@ async def test_parameterized_structured_suffix_media_type_inlined(allow_model_re
 async def test_video_url_not_supported(allow_model_requests: None):
     m = OpenAIChatModel('gpt-4o', provider=OpenAIProvider(api_key='test'))
     agent = Agent(m)
-    with pytest.raises(NotImplementedError, match='VideoUrl is not supported in OpenAI Chat Completions user prompts'):
+    with pytest.raises(
+        NotImplementedError, match='VideoUrl is not supported in OpenAI Chat Completions user prompts'
+    ) as exc_info:
         await agent.run(['Describe this video', VideoUrl(url='https://example.com/video.mp4')])
+    assert isinstance(exc_info.value, ModelFeatureUnsupportedError)
+    assert exc_info.value.feature == 'video_input'
 
 
 @pytest.mark.parametrize(
