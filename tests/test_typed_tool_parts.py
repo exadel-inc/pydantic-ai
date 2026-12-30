@@ -12,10 +12,11 @@ import textwrap
 import warnings
 from collections.abc import AsyncIterable, AsyncIterator
 from dataclasses import KW_ONLY, dataclass, replace
-from typing import Any, ClassVar, Generic, Literal, NotRequired, TypeVar
+from typing import Annotated, Any, ClassVar, Generic, Literal, NotRequired, TypeVar
 
 import pytest
-from pydantic import BaseModel, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic.alias_generators import to_camel
 from typing_extensions import TypedDict
 
 from pydantic_ai import Agent, AgentRunResultEvent, ModelRetry, RunContext, Tool, ToolKind, ToolOutput, tools
@@ -711,6 +712,33 @@ async def test_a_numeric_parameter_fits_an_integer_field() -> None:
     agent = Agent(TestModel(), tools=[Tool(lookup, tool_kind=lookup_kind)])
     result = await agent.run('go')
     assert isinstance(result.all_messages()[1].parts[0], LookupCallPart)
+
+
+class _Order(BaseModel):
+    model_config = ConfigDict(alias_generator=to_camel, validate_by_name=True, validate_by_alias=False)
+    order_id: int
+
+
+async def test_a_by_name_only_shape_is_fit_by_field_names_not_aliases() -> None:
+    """Before pydantic 2.14, the shape's JSON schema named aliases even when the shape only validates by name."""
+    order_kind = ToolKind('test', 'order', args=_Order)
+
+    class OrderCallPart(ToolCallPart[_Order], kind=order_kind):
+        pass
+
+    def place(order_id: int) -> str:
+        return str(order_id)
+
+    result = await Agent(TestModel(), tools=[Tool(place, tool_kind=order_kind)]).run('go')
+    call = result.all_messages()[1].parts[0]
+    assert isinstance(call, OrderCallPart) and call.typed_args == _Order(order_id=0)
+
+    def place_aliased(order_id: Annotated[int, Field(alias='orderId')]) -> str:
+        return str(order_id)  # pragma: no cover
+
+    agent = Agent(TestModel(), tools=[Tool(place_aliased, tool_kind=order_kind)])
+    with pytest.raises(UserError, match="it has no 'order_id' parameter"):
+        await agent.run('go')
 
 
 async def test_a_kind_without_a_declared_shape_accepts_any_parameters() -> None:
