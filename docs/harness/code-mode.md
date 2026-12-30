@@ -240,6 +240,7 @@ Other limits:
 - **Recursion**: `max_recursion_depth` (default 1,000) caps the sandbox call stack; deeper calls raise `RecursionError`. Values passed to or from tools nested deeper than it arrive truncated to `'<deeply nested>'`.
 - **Nested tool calls**: `max_tool_calls` (default 100) caps nested calls per `run_code` call. A call past it fails at its call site in the sandbox, and the model retry lists the calls already started and whether each finished (a tool can apply a change before it stops).
 - **Run limit**: nested calls, plus the `run_code` call making them, count toward the run's [`tool_calls_limit`](../agent.md#usage-limits). A call that would exceed it ends the run with [`UsageLimitExceeded`][pydantic_ai.exceptions.UsageLimitExceeded], even if the snippet catches it.
+- **Retries**: `max_retries` (default 3) counts model steps with a failed `run_code` call, not failed calls: a response whose parallel `run_code` calls all fail spends one retry, and a step in which every `run_code` call succeeds resets the count. To stop a model that repeats the same failing snippet, add [`DetectLoops`](detect-loops.md#loops-within-a-response), which reports identical calls in one response (`repeated_parallel_call`) and across steps.
 
 To override the limits:
 
