@@ -2360,6 +2360,10 @@ ERROR_FRAME_CASES = [
         'context_window', status=400, code='context_length_exceeded', expected=ModelContextWindowExceededError
     ),
     ErrorFrameCase('in_stream', status=None, code='server_error', error_type='server_error', expected=ModelServerError),
+    # Only the error `type` says what it is, as with an HTTP status error.
+    ErrorFrameCase(
+        'in_stream_type', status=None, code='in_stream_test', error_type='server_error', expected=ModelServerError
+    ),
 ]
 
 
@@ -2395,6 +2399,7 @@ async def test_error_frames(allow_model_requests: None, sockets: SocketHarness, 
             assert socket.close_count == 0
 
     assert raised.value.provider_error_code == case.code
+    assert raised.value.provider_error_type == case.error_type
     assert raised.value.in_stream is (case.status is None)
     if case.status is None:
         assert 'test failure' in str(raised.value)
