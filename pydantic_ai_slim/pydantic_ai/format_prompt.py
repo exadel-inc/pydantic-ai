@@ -245,9 +245,12 @@ class _ToXml:
 
     def _parse_model(self, value: BaseModel, path: str) -> None:
         self._element_names[path] = value.__class__.__name__
+        # `model_dump` emits serialization aliases when the model's config asks for it, so key paths the same way
+        by_alias = value.model_config.get('serialize_by_alias', False)
         for model_fields in (value.__class__.model_fields, value.__class__.model_computed_fields):
             for name, info in model_fields.items():
-                new_path = self._child_path(path, name)
+                alias = info.serialization_alias if isinstance(info, FieldInfo) else info.alias
+                new_path = self._child_path(path, (by_alias and alias) or name)
                 if self.include_field_info and (isinstance(info, ComputedFieldInfo) or not info.exclude):
                     field_repr = f'{value.__class__.__name__}.{name}'
                     self._fields_info[new_path] = (field_repr, info)
