@@ -50,6 +50,13 @@ from pydantic_ai_harness.capability_creation import (
 from pydantic_ai_harness.code_mode import CodeMode, CodeModeToolset
 from pydantic_ai_harness.guardrails import GuardrailResult, ToolGuardrail
 
+from ...conftest import try_import
+
+with try_import() as aws_lambda_imports:
+    from pydantic_ai_harness.aws_lambda import AWSLambdaDurability, run_durable
+
+    from ..aws_lambda.conftest import FakeDurableContext
+
 VALID_CODE = """
 from dataclasses import dataclass
 
@@ -1710,6 +1717,16 @@ class TestDeferredLoading:
         returns = [part for message in messages for part in message.parts if isinstance(part, ToolReturnPart)]
         assert [(part.tool_name, part.content) for part in returns][1:] == [('other', 'ok')]
         assert not (tmp_path / 'ran').exists()
+
+    @pytest.mark.skipif(not aws_lambda_imports(), reason='aws-durable-execution-sdk-python not installed')
+    def test_runs_under_durable_execution(self, tmp_path: Path) -> None:
+        # The toolset is built once, so the one `get_toolset()` returns at run start is the one registered.
+        agent = Agent(
+            _loading_model(tmp_path, ToolCallPart('list_authored_capabilities', {})),
+            capabilities=[_deferred(tmp_path / 'store'), LocalWorkspace(tmp_path), AWSLambdaDurability[Any]()],
+            name='creation_agent',
+        )
+        assert run_durable(lambda: agent.run('go'), context=FakeDurableContext()).output == 'done'
 
 
 def _deferred(directory: Path) -> CapabilityCreation[Any]:
