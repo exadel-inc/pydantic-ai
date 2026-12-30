@@ -317,7 +317,7 @@ def delegated_results(
             STATE_KEY: {
                 **state,
                 'results': _RESULTS.dump_python(
-                    wrap_plain_call_values(child_results, by_alias=False), mode='json', by_alias=False
+                    wrap_plain_call_values(child_results, by_alias=True), mode='json', by_alias=True
                 ),
             }
         }

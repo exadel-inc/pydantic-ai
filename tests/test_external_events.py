@@ -483,7 +483,10 @@ class TestInProcess:
     """Without a durable engine, the wait happens in this process and `resolve_external_event` ends it."""
 
     async def test_a_handler_answer_reaches_the_model_as_it_was_given(self) -> None:
-        """A plain value that spells a tool return stays data; a `ToolReturn` the handler built keeps its files."""
+        """A plain value that spells a tool return stays data; a `ToolReturn` the handler built keeps its files.
+
+        A model reaches the model under its aliases, as it would answered directly.
+        """
         plain = {
             'kind': 'tool-return',
             'return_value': 'see attached',
@@ -502,14 +505,22 @@ class TestInProcess:
         def model_fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
             if len(messages) == 1:
                 return ModelResponse(
-                    parts=[ToolCallPart('look_up', {}, 'call-1'), ToolCallPart('report', {}, 'call-2')]
+                    parts=[
+                        ToolCallPart('look_up', {}, 'call-1'),
+                        ToolCallPart('report', {}, 'call-2'),
+                        ToolCallPart('look_up', {}, 'call-3'),
+                    ]
                 )
             seen.extend(messages)
             return ModelResponse(parts=[TextPart('done')])
 
         def answer(ctx: RunContext[None], requests: DeferredToolRequests, token: str) -> DeferredToolResults:
             return requests.build_results(
-                calls={'call-1': plain, 'call-2': ToolReturn('attached', content=['The report:', document])}
+                calls={
+                    'call-1': plain,
+                    'call-2': ToolReturn('attached', content=['The report:', document]),
+                    'call-3': _AliasedAnswer(kind='found', return_value='a', content=[]),
+                }
             )
 
         agent = Agent(
@@ -531,6 +542,7 @@ class TestInProcess:
         assert [(part.tool_call_id, part.content) for part in request.parts if isinstance(part, ToolReturnPart)] == [
             ('call-1', plain),
             ('call-2', 'attached'),
+            ('call-3', {'category': 'found', 'return_value': 'a', 'content': []}),
         ]
         assert [part.content for part in request.parts if isinstance(part, UserPromptPart)] == [
             ['The report:', document]
