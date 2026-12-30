@@ -1,6 +1,6 @@
 from __future__ import annotations as _annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, make_dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from enum import Enum
@@ -654,6 +654,25 @@ def test_invalid_keys_with_field_info():
   <item key="my label">1</item>
   <ok>2</ok>
 </labels>\
+""")
+
+
+def test_dotted_key_does_not_collide_with_nested_keys():
+    first = make_dataclass('First', [('value', int, field(metadata={'description': 'first'}))])
+    second = make_dataclass('Second', [('value', int, field(metadata={'description': 'second'}))])
+
+    data = {'a.b': first(1), 'a': {'b': second(2)}}
+    assert format_as_xml(data, root_tag='root', include_field_info=True) == snapshot("""\
+<root>
+  <a.b>
+    <value description="first">1</value>
+  </a.b>
+  <a>
+    <b>
+      <value description="second">2</value>
+    </b>
+  </a>
+</root>\
 """)
 
 

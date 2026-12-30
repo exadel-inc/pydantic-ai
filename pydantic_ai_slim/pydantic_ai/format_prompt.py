@@ -94,29 +94,32 @@ def format_as_xml(
         return ElementTree.tostring(el, encoding='unicode')
 
 
+_Path = tuple[str | int, ...]
+
+
 @dataclass
 class _ToXml:
     data: Any
     item_tag: str
     none_str: str
     include_field_info: Literal['once'] | bool
-    # a map of Pydantic and dataclasses Field paths to their metadata:
+    # a map of Pydantic and dataclasses Field paths (tuples of mapping keys and list indices) to their metadata:
     # a field unique string representation and its class
-    _fields_info: dict[str, tuple[str, FieldInfo | ComputedFieldInfo]] = field(
-        default_factory=dict[str, tuple[str, FieldInfo | ComputedFieldInfo]]
+    _fields_info: dict[_Path, tuple[str, FieldInfo | ComputedFieldInfo]] = field(
+        default_factory=dict[_Path, tuple[str, FieldInfo | ComputedFieldInfo]]
     )
     # keep track of fields we have extracted attributes from
     _included_fields: set[str] = field(default_factory=set[str])
     # keep track of class names for dataclasses and Pydantic models, that occur in lists
-    _element_names: dict[str, str] = field(default_factory=dict[str, str])
+    _element_names: dict[_Path, str] = field(default_factory=dict[_Path, str])
     # flag for parsing dataclasses and Pydantic models once
     _is_info_extracted: bool = False
     _FIELD_ATTRIBUTES = ('title', 'description')
 
     def to_xml(self, tag: str | None = None) -> ElementTree.Element:
-        return self._to_xml(value=self.data, path='', tag=tag)
+        return self._to_xml(value=self.data, path=(), tag=tag)
 
-    def _to_xml(self, value: Any, path: str, tag: str | None = None) -> ElementTree.Element:
+    def _to_xml(self, value: Any, path: _Path, tag: str | None = None) -> ElementTree.Element:
         element = self._create_element(self.item_tag if tag is None else tag, path)
         if self._set_scalar_text(element, value):
             return element
@@ -133,19 +136,19 @@ class _ToXml:
             return element
         if isinstance(value, Iterable):
             for n, item in enumerate(value):  # pyright: ignore[reportUnknownVariableType,reportUnknownArgumentType]
-                element.append(self._to_xml(value=item, path=self._child_path(path, f'[{n}]')))
+                element.append(self._to_xml(value=item, path=(*path, n)))
             return element
         raise TypeError(f'Unsupported type for XML formatting: {type(value)}')
 
     def _dataclass_to_xml(
-        self, element: ElementTree.Element, value: DataclassInstance, path: str, tag: str | None
+        self, element: ElementTree.Element, value: DataclassInstance, path: _Path, tag: str | None
     ) -> None:
         self._init_structure_info()
         if tag is None:
             element.tag = value.__class__.__name__
         self._mapping_to_xml(element, asdict(value), path)
 
-    def _model_to_xml(self, element: ElementTree.Element, value: BaseModel, path: str, tag: str | None) -> None:
+    def _model_to_xml(self, element: ElementTree.Element, value: BaseModel, path: _Path, tag: str | None) -> None:
         self._init_structure_info()
         if tag is None:
             element.tag = value.__class__.__name__
@@ -179,7 +182,7 @@ class _ToXml:
             return False
         return True
 
-    def _create_element(self, tag: str, path: str) -> ElementTree.Element:
+    def _create_element(self, tag: str, path: _Path) -> ElementTree.Element:
         element = ElementTree.Element(tag)
         if path in self._fields_info:
             field_repr, field_info = self._fields_info[path]
@@ -200,7 +203,7 @@ class _ToXml:
         self,
         element: ElementTree.Element,
         mapping: Mapping[Any, Any],
-        path: str = '',
+        path: _Path = (),
     ) -> None:
         for key, value in mapping.items():
             if isinstance(key, int):
@@ -208,7 +211,7 @@ class _ToXml:
             elif not isinstance(key, str):
                 raise TypeError(f'Unsupported key type for XML formatting: {type(key)}, only str and int are allowed')
             is_name = _XML_NAME.fullmatch(key) is not None
-            child = self._to_xml(value=value, path=self._child_path(path, key), tag=key if is_name else self.item_tag)
+            child = self._to_xml(value=value, path=(*path, key), tag=key if is_name else self.item_tag)
             if not is_name:
                 child.set('key', key)
             element.append(child)
@@ -216,26 +219,26 @@ class _ToXml:
     def _parse_data_structures(
         self,
         value: Any,
-        path: str = '',
+        path: _Path = (),
     ):
         """Parse data structures as dataclasses or Pydantic models to extract element names and attributes."""
         if value is None or isinstance(value, (str | int | float | date | time | timedelta | bytearray | bytes | bool)):
             return
         elif isinstance(value, Mapping):
             for k, v in value.items():  # pyright: ignore[reportUnknownVariableType]
-                self._parse_data_structures(v, self._child_path(path, f'{k}'))
+                self._parse_data_structures(v, (*path, f'{k}'))
         elif is_dataclass(value) and not isinstance(value, type):
             self._parse_dataclass(value, path)
         elif isinstance(value, BaseModel):
             self._parse_model(value, path)
         elif isinstance(value, Iterable):
             for n, item in enumerate(value):  # pyright: ignore[reportUnknownVariableType,reportUnknownArgumentType]
-                self._parse_data_structures(item, self._child_path(path, f'[{n}]'))
+                self._parse_data_structures(item, (*path, n))
 
-    def _parse_dataclass(self, value: DataclassInstance, path: str) -> None:
+    def _parse_dataclass(self, value: DataclassInstance, path: _Path) -> None:
         self._element_names[path] = value.__class__.__name__
         for dataclass_field in fields(value):
-            new_path = self._child_path(path, dataclass_field.name)
+            new_path = (*path, dataclass_field.name)
             if self.include_field_info and dataclass_field.metadata:
                 attributes = {k: v for k, v in dataclass_field.metadata.items() if k in self._FIELD_ATTRIBUTES}
                 if attributes:
@@ -243,19 +246,15 @@ class _ToXml:
                     self._fields_info[new_path] = (field_repr, FieldInfo(**attributes))
             self._parse_data_structures(getattr(value, dataclass_field.name), new_path)
 
-    def _parse_model(self, value: BaseModel, path: str) -> None:
+    def _parse_model(self, value: BaseModel, path: _Path) -> None:
         self._element_names[path] = value.__class__.__name__
         for model_fields in (value.__class__.model_fields, value.__class__.model_computed_fields):
             for name, info in model_fields.items():
-                new_path = self._child_path(path, name)
+                new_path = (*path, name)
                 if self.include_field_info and (isinstance(info, ComputedFieldInfo) or not info.exclude):
                     field_repr = f'{value.__class__.__name__}.{name}'
                     self._fields_info[new_path] = (field_repr, info)
                 self._parse_data_structures(getattr(value, name), new_path)
-
-    @staticmethod
-    def _child_path(path: str, key: str) -> str:
-        return f'{path}.{key}' if path else key
 
     @classmethod
     def _extract_attributes(cls, info: FieldInfo | ComputedFieldInfo) -> dict[str, str]:
