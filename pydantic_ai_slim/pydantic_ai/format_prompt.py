@@ -101,12 +101,12 @@ class _ToXml:
     none_str: str
     include_field_info: Literal['once'] | bool
     # a map of Pydantic and dataclasses Field paths to their metadata:
-    # a field unique string representation and its class
-    _fields_info: dict[str, tuple[str, FieldInfo | ComputedFieldInfo]] = field(
-        default_factory=dict[str, tuple[str, FieldInfo | ComputedFieldInfo]]
+    # the field identity (its class and name, so same-named classes stay distinct) and its info
+    _fields_info: dict[str, tuple[tuple[type, str], FieldInfo | ComputedFieldInfo]] = field(
+        default_factory=dict[str, tuple[tuple[type, str], FieldInfo | ComputedFieldInfo]]
     )
     # keep track of fields we have extracted attributes from
-    _included_fields: set[str] = field(default_factory=set[str])
+    _included_fields: set[tuple[type, str]] = field(default_factory=set[tuple[type, str]])
     # keep track of class names for dataclasses and Pydantic models, that occur in lists
     _element_names: dict[str, str] = field(default_factory=dict[str, str])
     # flag for parsing dataclasses and Pydantic models once
@@ -239,7 +239,7 @@ class _ToXml:
             if self.include_field_info and dataclass_field.metadata:
                 attributes = {k: v for k, v in dataclass_field.metadata.items() if k in self._FIELD_ATTRIBUTES}
                 if attributes:
-                    field_repr = f'{value.__class__.__name__}.{dataclass_field.name}'
+                    field_repr = (value.__class__, dataclass_field.name)
                     self._fields_info[new_path] = (field_repr, FieldInfo(**attributes))
             self._parse_data_structures(getattr(value, dataclass_field.name), new_path)
 
@@ -249,7 +249,7 @@ class _ToXml:
             for name, info in model_fields.items():
                 new_path = self._child_path(path, name)
                 if self.include_field_info and (isinstance(info, ComputedFieldInfo) or not info.exclude):
-                    field_repr = f'{value.__class__.__name__}.{name}'
+                    field_repr = (value.__class__, name)
                     self._fields_info[new_path] = (field_repr, info)
                 self._parse_data_structures(getattr(value, name), new_path)
 

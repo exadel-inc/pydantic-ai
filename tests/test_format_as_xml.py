@@ -717,3 +717,47 @@ def test_model_with_non_primitive_types():
 <age>123.45</age>
 <uuid>123e4567-e89b-12d3-a456-426614174000</uuid>\
 """)
+
+
+def test_field_info_once_same_named_classes():
+    """Distinct classes sharing a name each get their own field info with `include_field_info='once'`."""
+
+    def make_dataclass_record(description: str) -> Any:
+        @dataclass
+        class Record:
+            value: int = field(metadata={'description': description})
+
+        return Record
+
+    def make_model_record(description: str) -> Any:
+        class Record(BaseModel):
+            value: int = Field(description=description)
+
+        return Record
+
+    FirstData, SecondData = make_dataclass_record('first'), make_dataclass_record('second')
+    FirstModel, SecondModel = make_model_record('first'), make_model_record('second')
+
+    assert format_as_xml(
+        [FirstData(1), SecondData(2), SecondData(3), FirstModel(value=4), SecondModel(value=5)],
+        root_tag='root',
+        include_field_info='once',
+    ) == snapshot("""\
+<root>
+  <Record>
+    <value description="first">1</value>
+  </Record>
+  <Record>
+    <value description="second">2</value>
+  </Record>
+  <Record>
+    <value>3</value>
+  </Record>
+  <Record>
+    <value description="first">4</value>
+  </Record>
+  <Record>
+    <value description="second">5</value>
+  </Record>
+</root>\
+""")
