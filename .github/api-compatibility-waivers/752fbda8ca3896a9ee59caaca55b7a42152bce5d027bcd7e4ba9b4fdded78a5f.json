@@ -1,0 +1,5 @@
+{
+  "against": "v2.85.0",
+  "reason": "`WrapperModel.unsupported_settings` is now a property that answers from the wrapped model instead of a class variable holding the base `Model` default, which was wrong for every wrapped model. Reading it on the class, without an instance, no longer gives a value.",
+  "pull_request": "https://github.com/pydantic/pydantic-ai/pull/17747"
+}
