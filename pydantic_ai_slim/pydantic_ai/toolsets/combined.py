@@ -5,7 +5,7 @@ from contextlib import AsyncExitStack
 from dataclasses import dataclass, field, replace
 from typing import Any, Self
 
-from .._run_context import AgentDepsT, RunContext
+from .._run_context import AgentDepsT, RunContext, swap_current_run_context
 from .._utils import gather
 from ..exceptions import UserError
 from ..messages import InstructionPart
@@ -53,10 +53,33 @@ class CombinedToolset(AbstractToolset[AgentDepsT]):
 
     async def __aenter__(self) -> Self:
         async with AsyncExitStack() as exit_stack:
+
+            async def enter(toolset: AbstractToolset[AgentDepsT]) -> None:
+                await toolset.__aenter__()
+                exit_stack.push_async_exit(toolset)
+                if concurrent:
+                    # A client that remembers the task that entered it (like FastMCP's) keeps this finished
+                    # task, and with it its context, after being exited from another task: don't let it pin the run.
+                    swap_current_run_context(None)
+
+            # Those that can be are entered concurrently and exited here, by the task that exits this one. The rest,
+            # like one that opens a task group, are entered in turn by this task, which also exits them.
+            # If one fails to enter, the others are cancelled and those already entered are exited.
+            any_task: list[AbstractToolset[AgentDepsT]] = []
+            in_turn: list[AbstractToolset[AgentDepsT]] = []
             for toolset in self.toolsets:
+                (any_task if toolset._enters_in_any_task() else in_turn).append(toolset)
+            concurrent = len(any_task) > 1
+            await gather(*(enter(toolset) for toolset in any_task))
+            for toolset in in_turn:
                 await exit_stack.enter_async_context(toolset)
             self._exit_stack = exit_stack.pop_all()
         return self
+
+    def _enters_in_any_task(self) -> bool:
+        return type(self).__aenter__ is CombinedToolset.__aenter__ and all(
+            toolset._enters_in_any_task() for toolset in self.toolsets
+        )
 
     async def __aexit__(self, *args: Any) -> bool | None:
         if self._exit_stack is not None:
