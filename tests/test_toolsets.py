@@ -817,11 +817,37 @@ async def test_combined_toolset_enters_toolsets_concurrently():
             assert anyio.get_current_task().id == task_id
             log.append(f'exit {self.index}')
 
+        def _enters_in_any_task(self) -> bool:
+            return True
+
     with anyio.fail_after(READINESS_WAIT_TIMEOUT):
         async with CombinedToolset([AwaitingToolset(0), AwaitingToolset(1)]):
             assert sorted(log) == ['enter 0', 'enter 1']
 
     assert sorted(log) == ['enter 0', 'enter 1', 'exit 0', 'exit 1']
+
+
+async def test_combined_toolset_enters_a_task_bound_toolset_in_its_own_task():
+    """A toolset that leaves a task group open in `__aenter__` is entered and exited by the task that enters the combined toolset."""
+    task_id = anyio.get_current_task().id
+    log: list[str] = []
+
+    class TaskGroupToolset(FunctionToolset[None]):
+        async def __aenter__(self) -> Self:
+            assert anyio.get_current_task().id == task_id
+            self.group = anyio.create_task_group()
+            await self.group.__aenter__()
+            log.append('enter')
+            return self
+
+        async def __aexit__(self, *args: Any) -> bool | None:
+            await self.group.__aexit__(None, None, None)
+            log.append('exit')
+
+    async with CombinedToolset([TaskGroupToolset(), TaskGroupToolset()]):
+        assert log == ['enter', 'enter']
+
+    assert log == ['enter', 'enter', 'exit', 'exit']
 
 
 class InitializationError(Exception):
@@ -837,6 +863,8 @@ async def test_context_manager_failed_initialization():
     # `AsyncMock` attribute would answer that with a coroutine. This server stands in for one that
     # fails to initialize, so an unnamed toolset is the honest stand-in.
     server2.id = None
+    # Entered alongside `server1`, like the MCP server it stands in for.
+    server2._enters_in_any_task = lambda: True
     server2.__aenter__.side_effect = InitializationError
 
     toolset = CombinedToolset([server1, server2])

@@ -62,6 +62,9 @@ class WrapperToolset(AbstractToolset[AgentDepsT]):
     def _lists_without_user_functions(self) -> bool:
         return type(self) is WrapperToolset and self.wrapped._lists_without_user_functions()
 
+    def _enters_in_any_task(self) -> bool:
+        return type(self).__aenter__ is WrapperToolset.__aenter__ and self.wrapped._enters_in_any_task()
+
     async def get_tools(self, ctx: RunContext[AgentDepsT]) -> dict[str, ToolsetTool[AgentDepsT]]:
         return await self.wrapped.get_tools(ctx)
 

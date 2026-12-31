@@ -1801,6 +1801,10 @@ class MCPToolset(AbstractToolset[AgentDepsT]):
         # can run during a listing and are deliberately not counted.
         return type(self) is MCPToolset
 
+    def _enters_in_any_task(self) -> bool:
+        # The client's connection is held by a task of its own, or only counts entries; a subclass's entry may not be.
+        return type(self).__aenter__ is MCPToolset.__aenter__
+
     async def get_tools(self, ctx: RunContext[AgentDepsT]) -> dict[str, ToolsetTool[AgentDepsT]]:
         # A kept tool list is built from as it is, without connecting.
         mcp_tools = self._kept_tools if self._kept_tools is not None else await self.list_tools()

@@ -62,12 +62,24 @@ class CombinedToolset(AbstractToolset[AgentDepsT]):
                     # task, and with it its context, after being exited from another task: don't let it pin the run.
                     swap_current_run_context(None)
 
-            # Entered concurrently and exited here, so each toolset is exited by the task that exits this one.
+            # Those that can be are entered concurrently and exited here, by the task that exits this one. The rest,
+            # like one that opens a task group, are entered in turn by this task, which also exits them.
             # If one fails to enter, the others are cancelled and those already entered are exited.
-            concurrent = len(self.toolsets) > 1
-            await gather(*(enter(toolset) for toolset in self.toolsets))
+            any_task: list[AbstractToolset[AgentDepsT]] = []
+            in_turn: list[AbstractToolset[AgentDepsT]] = []
+            for toolset in self.toolsets:
+                (any_task if toolset._enters_in_any_task() else in_turn).append(toolset)
+            concurrent = len(any_task) > 1
+            await gather(*(enter(toolset) for toolset in any_task))
+            for toolset in in_turn:
+                await exit_stack.enter_async_context(toolset)
             self._exit_stack = exit_stack.pop_all()
         return self
+
+    def _enters_in_any_task(self) -> bool:
+        return type(self).__aenter__ is CombinedToolset.__aenter__ and all(
+            toolset._enters_in_any_task() for toolset in self.toolsets
+        )
 
     async def __aexit__(self, *args: Any) -> bool | None:
         if self._exit_stack is not None:

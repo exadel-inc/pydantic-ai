@@ -283,6 +283,13 @@ class AbstractToolset(ABC, Generic[AgentDepsT]):
         """Whether `get_tools` runs no user function, such as a `prepare` or filter function."""
         return False
 
+    def _enters_in_any_task(self) -> bool:
+        """Whether `__aenter__` leaves nothing bound to the task that ran it, such as an `anyio` cancel scope.
+
+        A container can then enter this toolset in a task of its own, alongside its siblings, and exit it from another.
+        """
+        return False
+
     @abstractmethod
     async def get_tools(self, ctx: RunContext[AgentDepsT]) -> dict[str, ToolsetTool[AgentDepsT]]:
         """The tools that are available in this toolset."""
