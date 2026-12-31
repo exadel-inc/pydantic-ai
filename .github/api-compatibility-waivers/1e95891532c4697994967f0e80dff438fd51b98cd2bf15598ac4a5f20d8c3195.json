@@ -1,0 +1,5 @@
+{
+  "against": "v2.85.0",
+  "reason": "AgentNode: Attribute value was changed from a string forward reference to a `TypeAliasType` with `type_params=(AgentDepsT,)`, so `AgentNode[Any]` is subscriptable at runtime instead of raising `TypeError`. Static type checkers see the same type; only code that used the runtime value as a `str` is affected.",
+  "pull_request": "https://github.com/pydantic/pydantic-ai/pull/6"
+}
