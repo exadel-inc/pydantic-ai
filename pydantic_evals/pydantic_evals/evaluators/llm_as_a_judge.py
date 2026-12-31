@@ -13,9 +13,10 @@ from pydantic.json_schema import JsonSchemaValue
 from pydantic_core import to_json
 
 from pydantic_ai import Agent, StructuredDict, UserContent, models
-from pydantic_ai._utils import is_model_like, is_str_dict
+from pydantic_ai._file_input import text_file_content
+from pydantic_ai._utils import has_yaml_structured_suffix, is_model_like, is_str_dict, is_text_like_media_type
 from pydantic_ai.exceptions import UserError
-from pydantic_ai.messages import MULTI_MODAL_CONTENT_TYPES, ModelResponse
+from pydantic_ai.messages import MULTI_MODAL_CONTENT_TYPES, BinaryContent, ModelResponse
 from pydantic_ai.models.decision import DecisionModel
 from pydantic_ai.models.fallback import FallbackModel
 from pydantic_ai.models.wrapper import WrapperModel
@@ -401,9 +402,24 @@ def set_default_judge_model(model: models.Model | models.KnownModelName | str) -
     _default_model = model
 
 
+def _is_byte_buffer(value: object) -> bool:
+    """Whether `value` is binary data as bytes. A `memoryview` of any other format holds elements, not bytes."""
+    if isinstance(value, (bytes, bytearray)):
+        return True
+    if not isinstance(value, memoryview):
+        return False
+    try:
+        return value.format in ('B', 'c')
+    except ValueError:  # A released `memoryview` raises on every attribute access.
+        return False
+
+
 def _stringify(value: Any) -> str:
     if isinstance(value, str):
         return value
+    if _is_byte_buffer(value) and isinstance(value, memoryview):
+        # A `memoryview` that holds bytes: `to_json` raises on it, and its `repr` is only an address.
+        value = value.tobytes()
     try:
         # If the value can be serialized to JSON, use that.
         # If that behavior is undesirable, the user could manually call repr on the arguments to the judge_* functions
@@ -426,14 +442,40 @@ _NUMBERED_SECTION_NAME = re.compile(rf'(?:{_SECTION_NAMES})_([0-9]+)', re.IGNORE
 
 def _section_items(content: Any) -> list[str | UserContent]:
     """The content of a section as a list of strings or UserContent, handling different content types."""
+    # A byte buffer is a `Sequence`, so it would otherwise become one item per byte.
+    if _is_byte_buffer(content):
+        return [_stringify(content)]
     items: Sequence[str | UserContent] = (  # pyright: ignore[reportUnknownVariableType]
         content if isinstance(content, Sequence) and not isinstance(content, str) else [content]
     )
     return [item if isinstance(item, (str, *MULTI_MODAL_CONTENT_TYPES)) else _stringify(item) for item in items]
 
 
+def _text_file_texts(sections: Sequence[Sequence[str | UserContent]]) -> list[str]:
+    """The text of each file in `sections` that an adapter inlines into the prompt as text, framed as it writes it.
+
+    The judge has no model when it builds the prompt, so a file counts when any adapter inlines it: the widest rule,
+    which is the Mistral one and includes every file any adapter inlines.
+    """
+    texts = (
+        text_file_content(
+            item,
+            inlines_text_file=lambda file: (
+                isinstance(file, BinaryContent)
+                and (
+                    is_text_like_media_type(file.media_type)
+                    or (has_yaml_structured_suffix(file.media_type) and not file.is_image)
+                )
+            ),
+        )
+        for items in sections
+        for item in items
+    )
+    return [text for text in texts if text is not None]
+
+
 def _section_tag_suffix(sections: Sequence[Sequence[str | UserContent]], rubric: str | None) -> str:
-    """The suffix for every section's tags, which is empty unless one of `sections` contains a section tag."""
+    """The suffix for every section's tags, which is empty unless one of `sections` contains a section tag, in a string or a text file."""
     # Next to multimodal content, strings are separate parts, which a provider may join with nothing between them.
     multimodal = any(not isinstance(item, str) for items in sections for item in items)
     separators = ('\n', '') if multimodal else ('\n',)
@@ -442,6 +484,7 @@ def _section_tag_suffix(sections: Sequence[Sequence[str | UserContent]], rubric:
         for items in sections
         for separator in separators
     ]
+    texts.extend(_text_file_texts(sections))
     if not any(_SECTION_TAG.search(text) for text in texts):
         return ''
     used = set(_NUMBERED_SECTION_NAME.findall('\n'.join([*texts, str(rubric)])))
@@ -468,7 +511,7 @@ def _build_prompt(
     A judge whose questions live on its output type rather than in the prompt passes no `rubric`,
     so the prompt carries only the material to judge.
 
-    When the input, output or expected output contains a section tag, every section's tags get the
+    When the input, output or expected output contains a section tag, in a string or a text file, every section's tags get the
     first number not used in any of them or in the rubric, as in `<Output_1>`. So the content goes in as
     written, in tags it can't contain. The rubric doesn't trigger this and goes in as written too, so
     once the tags are numbered, a rubric that names a section by its tag, such as `<Output>`, refers
