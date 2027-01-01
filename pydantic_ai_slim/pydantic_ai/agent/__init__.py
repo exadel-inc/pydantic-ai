@@ -815,6 +815,22 @@ def _history_workspace_ref(message_history: Sequence[_messages.ModelMessage]) ->
     return historical_response.workspace_ref if historical_response is not None else None
 
 
+def _realtime_history_workspace(message_history: Sequence[_messages.ModelMessage]) -> Workspace | None:
+    """The unavailable workspace for a realtime session whose history continues in a workspace, if it does.
+
+    Realtime does not select a workspace yet, so the one the history continues in can't be reached.
+    Not core's no-workspace placeholder: that tells consumers the conversation has no workspace.
+    """
+    if (history_ref := _history_workspace_ref(message_history)) is None:
+        return None
+    return Workspace(
+        UnavailableWorkspace(
+            f'The message history continues in workspace `{history_ref.provider}:{history_ref.id}`, '
+            'but realtime sessions do not support workspaces yet.'
+        )
+    )
+
+
 def _validate_static_tool_choice(
     model_settings: ModelSettings | None,
     agent_model_settings: AgentModelSettings[AgentDepsT] | None,
@@ -5110,15 +5126,8 @@ class Agent(AbstractAgent[AgentDepsT, OutputDataT]):
                 base_is_override=base_is_override,
             )
         run_capability = resolved_caps.run_capability
-        if (history_ref := _history_workspace_ref(message_history or ())) is not None:
-            # Realtime does not select a workspace yet, so the one the history continues in can't be reached.
-            # Not core's no-workspace placeholder: that tells consumers the conversation has no workspace.
-            run_context.workspace = Workspace(
-                UnavailableWorkspace(
-                    f'The message history continues in workspace `{history_ref.provider}:{history_ref.id}`, '
-                    'but realtime sessions do not support workspaces yet.'
-                )
-            )
+        if (history_workspace := _realtime_history_workspace(message_history or ())) is not None:
+            run_context.workspace = history_workspace
         elif run_capability._has_get_workspace or self._has_workspace_override():  # pyright: ignore[reportPrivateUsage]
             # Realtime does not select a workspace yet; don't suggest attaching a capability that is already here.
             run_context.workspace = Workspace(UnavailableWorkspace('Realtime sessions do not support workspaces yet.'))
