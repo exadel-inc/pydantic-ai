@@ -82,7 +82,7 @@ from pydantic_ai.toolsets import (
     ToolsetTool,
     WrapperToolset,
 )
-from pydantic_ai.toolsets._tool_search import parse_discovered_tools, removed_tool_names
+from pydantic_ai.toolsets._tool_search import removed_tool_names
 
 from .capability_models import make_text_response
 from .conftest import IsDatetime
@@ -3182,11 +3182,11 @@ def test_a_compaction_leaves_a_removal_a_later_reveal_ended() -> None:
     assert removed_tool_names(kept) == set()
 
 
-def test_a_compaction_does_not_record_a_client_reveal_again_as_trusted() -> None:
-    """A reveal in a request `sanitize_messages` marked as the client's isn't recorded again when compaction drops it.
+def test_a_compaction_records_a_client_reveal_again_with_its_mark() -> None:
+    """A reveal in a request `sanitize_messages` marked as the client's is recorded again with that mark.
 
     Recorded again unmarked, it would read as the server's: it would lift the server's withdrawal of the tool and
-    count the tool as discovered. The kept removal stands, and the tool stays undiscovered.
+    count the tool as given. Marked, the model is still shown the reveal, and the kept removal stands.
 
     Not a VCR test: it pins the records over a hand-built compacted history, which a recorded provider run can't be
     made to produce.
@@ -3201,9 +3201,15 @@ def test_a_compaction_does_not_record_a_client_reveal_again_as_trusted() -> None
 
     kept = keep_loaded_state(original, compacted, kept_from=1, deferred_ids=None)
 
-    assert kept == compacted
+    assert kept == [
+        removal,
+        ModelRequest(
+            parts=[ToolAvailabilityDeltaPart(tools_added=['refund_status'])],
+            metadata={'__pydantic_ai__': {'client_tool_evidence': True}},
+        ),
+        prompt,
+    ]
     assert removed_tool_names(kept) == {'refund_status'}
-    assert parse_discovered_tools(kept) == set()
 
 
 def test_a_compaction_that_keeps_the_load_gets_the_revocation_back_after_it() -> None:

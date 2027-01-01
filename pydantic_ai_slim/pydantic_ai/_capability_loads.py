@@ -41,11 +41,13 @@ from pydantic_ai.messages import (
     ModelResponsePart,
     ToolAvailabilityDeltaPart,
     _names_client_tools,  # pyright: ignore[reportPrivateUsage]
+    _sanitized_request_metadata,  # pyright: ignore[reportPrivateUsage]
     post_compaction_window,
 )
 from pydantic_ai.tools import AgentDepsT, RunContext
 from pydantic_ai.toolsets._tool_search import (
     _discovered_tool_names_in_order,  # pyright: ignore[reportPrivateUsage]
+    discovered_tool_names_in_order,
     parse_discovered_tools,
     removed_tool_names,
 )
@@ -244,7 +246,8 @@ def keep_tool_discoveries(
 
     A discovery is lost when *original*'s post-compaction window records it and *compacted*'s doesn't, whether
     it was a local `search_tools` exchange, a provider's native search result or a tool's `ToolReturn(tools=...)`.
-    A request `sanitize_messages` marked as revealing client tools records none: its reveals never counted.
+    A tool only a request `sanitize_messages` marked as revealing client tools discovered is recorded in a request
+    of its own with that mark, so it still doesn't count as given or lift a withdrawal.
     The reveal names the lost tools in the order they were discovered. A tool a capability load revealed is left
     to that load: it is recorded with it, or unloaded with it. A lost tool an earlier reveal recorded as `'private'`
     is recorded so again, so no client is sent its name. A removal is lost the same way, as when an unload from code
@@ -256,18 +259,27 @@ def keep_tool_discoveries(
     # Tools the run no longer registers aren't filtered out, as adapters drop names a request doesn't declare.
     after = parse_discovered_tools(compacted)
     by_loads = _load_reveals(original)
-    # A reveal in a request `sanitize_messages` marked as the client's never counted, so it isn't recorded again:
-    # unmarked, it would read as the server's, lift a withdrawal and count its tools as given.
-    trusted = [message for message in post_compaction_window(original) if not _names_client_tools(message)]
-    lost = [name for name in _discovered_tool_names_in_order(trusted) if name not in after and name not in by_loads]
+    lost = [name for name in discovered_tool_names_in_order(original) if name not in after and name not in by_loads]
+    trusted = set(
+        _discovered_tool_names_in_order(
+            [message for message in post_compaction_window(original) if not _names_client_tools(message)]
+        )
+    )
+    by_server = [name for name in lost if name in trusted]
+    by_client = [name for name in lost if name not in trusted]
     removals = sorted(removed_tool_names(original) - removed_tool_names(compacted) - _revealed_in_window(compacted))
-    parts: list[ModelRequestPart] = [_reveal_again(original, lost)] if lost else []
+    parts: list[ModelRequestPart] = [_reveal_again(original, by_server)] if by_server else []
     if removals:
         # A part of its own: a removal and a reveal of the same tool in one part leave it revealed.
         parts.append(ToolAvailabilityDeltaPart(tools_removed=removals))
-    if not parts:
+    records = [ModelRequest(parts=parts)] if parts else []
+    if by_client:
+        client_reveal = _reveal_again(original, by_client)
+        metadata = _sanitized_request_metadata(ModelRequest(parts=[client_reveal]), [client_reveal], [])
+        records.append(ModelRequest(parts=[client_reveal], metadata=metadata))
+    if not records:
         return compacted
-    return [*compacted[:index], ModelRequest(parts=parts), *compacted[index:]]
+    return [*compacted[:index], *records, *compacted[index:]]
 
 
 def keep_loaded_state(
