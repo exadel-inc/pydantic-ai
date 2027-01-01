@@ -99,7 +99,11 @@ async def test_openai_and_codex_share_encrypted_reasoning(
     codex_model: OpenAICodexModel,
     openai_model: OpenAIResponsesModel,
 ):
-    """Encrypted reasoning goes from the OpenAI API to the Codex backend and back, which both accept (live-verified)."""
+    """Encrypted reasoning goes from the OpenAI API to the Codex backend, which accepts it (live-verified).
+
+    Codex reasoning doesn't go back encrypted: the OpenAI API accepts it without an error but silently ignores it, so
+    it goes as summary text, when there is one.
+    """
     agent = Agent(openai_model, instructions='Be brief.', model_settings=REASONING_SETTINGS)
     first = await agent.run('How many prime numbers are there between 100 and 200? Reply with just the number.')
     second = await agent.run('And between 200 and 300?', message_history=first.all_messages(), model=codex_model)
@@ -115,14 +119,13 @@ async def test_openai_and_codex_share_encrypted_reasoning(
     assert input_shape(request_capture.body('/codex/responses')) == snapshot(
         [('user', False), ('reasoning', True), ('assistant', False), ('user', False)]
     )
-    # Both reasoning items go back to the OpenAI API.
+    # Only the OpenAI API's own reasoning goes back to it encrypted.
     assert input_shape(request_capture.bodies('/v1/responses')[-1]) == snapshot(
         [
             ('user', False),
             ('reasoning', True),
             ('message', False),
             ('user', False),
-            ('reasoning', True),
             ('assistant', False),
             ('user', False),
         ]
