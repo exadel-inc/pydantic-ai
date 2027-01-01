@@ -21,7 +21,7 @@ from unittest.mock import AsyncMock, patch
 
 import httpx2
 import pytest
-from pydantic import SecretStr, TypeAdapter, ValidationError
+from pydantic import SecretStr, TypeAdapter
 
 import pydantic_ai.providers
 from pydantic_ai import Capability as TopLevelCapability
@@ -341,7 +341,7 @@ def test_agent_from_spec_native_mapping_loads_as_tool(
 
 
 def test_agent_from_spec_native_mapping_with_mistyped_field_fails_at_load():
-    with pytest.raises(ValidationError, match='search_context_size'):
+    with pytest.raises(ValueError, match='search_context_size'):
         Agent.from_spec({'model': 'test', 'capabilities': [{'WebSearch': {'native': {'search_context_size': 'huge'}}}]})
 
 
