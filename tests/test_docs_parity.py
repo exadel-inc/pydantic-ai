@@ -106,16 +106,21 @@ CORE_ENGINE_IMPORT = re.compile(r'from `?pydantic_ai\.durable_exec\.(temporal|db
 def test_docs_import_temporal_dbos_and_prefect_from_harness():
     """Snippets and prose import Temporal, DBOS and Prefect from `pydantic_ai_harness.<engine>`, so docs show one path.
 
-    The core path keeps working until v3. The pages under `docs/durable_execution/` and the engines' own
-    READMEs explain both paths, and the changelog records history, so they are left out.
+    The core path keeps working until v3. The engines' own pages and READMEs explain both paths, and the
+    changelog records history, so they are left out.
     """
     harness = ROOT / 'src' / 'pydantic_ai_harness'
     engine_readmes = {
         harness / 'pydantic_ai_harness' / engine / 'README.md' for engine in ('temporal', 'dbos', 'prefect')
     }
+    engine_pages = {ROOT / 'docs' / 'harness' / f'{engine}.md' for engine in ('temporal', 'dbos', 'prefect')}
     paths = [
         ROOT / 'README.md',
-        *(p for p in (ROOT / 'docs').rglob('*.md') if 'durable_execution' not in p.parts and p.name != 'changelog.md'),
+        *(
+            p
+            for p in (ROOT / 'docs').rglob('*.md')
+            if 'durable_execution' not in p.parts and p not in engine_pages and p.name != 'changelog.md'
+        ),
         *(p for p in harness.rglob('*.md') if p not in engine_readmes),
     ]
     offenders = [
