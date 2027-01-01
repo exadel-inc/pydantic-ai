@@ -6,8 +6,8 @@ any file or directory it opens, lists, creates, removes, renames or changes to u
 at a workspace path. CPython raises no audit event for `stat`, so a host `exists()` or `is_dir()` check
 alone goes unseen.
 
-The capabilities are listed by hand. Checking every `CASES` entry that reads workspace files, as a
-contract of the conformance suite's workspaces area, is the next step of #18133.
+The capabilities are listed by hand here; `test_capability_contracts.py` reuses this tripwire to check
+every `CASES` entry with `calls` as the `no_host_access` contract.
 """
 
 from __future__ import annotations
@@ -52,7 +52,7 @@ _PATH_EVENTS = frozenset(
 _TWO_PATH_EVENTS = frozenset({'os.rename', 'shutil.copyfile'})
 
 
-class _Tripwire:
+class Tripwire:
     def __init__(self, roots: tuple[str, ...]) -> None:
         # The first root is the process's working directory, against which a relative path resolves.
         self.roots = roots
@@ -77,16 +77,16 @@ class _Tripwire:
             self.trips.append((event, path))
 
 
-_tripwires: list[_Tripwire] = []
+tripwires: list[Tripwire] = []
 
 
 def _audit(event: str, args: tuple[object, ...]) -> None:
-    for tripwire in _tripwires:
+    for tripwire in tripwires:
         tripwire.check(event, args)
 
 
 @cache
-def _install_audit_hook() -> None:
+def install_audit_hook() -> None:
     # An audit hook can't be removed, so it is installed once, by the first test that needs it, and does nothing
     # unless a test arms it. Installing it at import would slow every process that only collects this module.
     sys.addaudithook(_audit)
@@ -100,7 +100,7 @@ _WORKSPACE_FILES = {
 
 
 @pytest.fixture
-def host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Tripwire]:
+def host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Tripwire]:
     """A host that holds the workspace's paths with other content, as the working directory and home."""
     root = tmp_path / 'host'
     for path in _WORKSPACE_FILES:
@@ -112,13 +112,13 @@ def host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Tripwire]
             )
     monkeypatch.chdir(root)
     monkeypatch.setenv('HOME', str(root / 'home'))
-    tripwire = _Tripwire((str(root), '/workspace'))
-    _install_audit_hook()
-    _tripwires.append(tripwire)
+    tripwire = Tripwire((str(root), '/workspace'))
+    install_audit_hook()
+    tripwires.append(tripwire)
     try:
         yield tripwire
     finally:
-        _tripwires.remove(tripwire)
+        tripwires.remove(tripwire)
 
 
 def _tool_returns(messages: list[ModelMessage]) -> list[str]:
@@ -153,7 +153,7 @@ async def _ignore_events(ctx: RunContext[None], events: AsyncIterable[AgentStrea
 
 
 async def _run(
-    host: _Tripwire,
+    host: Tripwire,
     workspace: WorkspaceBackend,
     capability: AbstractCapability[None],
     *calls: tuple[str, dict[str, object]],
@@ -170,14 +170,14 @@ async def _run(
 
 
 class TestNoHostAccess:
-    async def test_a_direct_host_read_trips_the_fixture(self, host: _Tripwire) -> None:
+    async def test_a_direct_host_read_trips_the_fixture(self, host: Tripwire) -> None:
         host.armed = True
         Path('notes.txt').read_text(encoding='utf-8')
         host.armed = False
 
         assert host.trips == [('open', str(Path.cwd() / 'notes.txt'))]
 
-    async def test_the_fixture_trips_on_host_paths_and_process_starts_only_while_armed(self, host: _Tripwire) -> None:
+    async def test_the_fixture_trips_on_host_paths_and_process_starts_only_while_armed(self, host: Tripwire) -> None:
         # Called directly: coverage doesn't trace the audit hook when Python calls it.
         _audit('open', ('notes.txt', 'r', 0))
         host.armed = True
@@ -207,7 +207,7 @@ class TestNoHostAccess:
     )
     async def test_a_capability_on_a_host_workspace_trips_the_fixture(
         self,
-        host: _Tripwire,
+        host: Tripwire,
         capability: AbstractCapability[None],
         calls: list[tuple[str, dict[str, object]]],
         trip: tuple[str, str],
@@ -219,7 +219,7 @@ class TestNoHostAccess:
         event, path = trip
         assert (event, str(Path.cwd() / path)) in host.trips
 
-    async def test_file_system_reads_lists_and_writes_the_workspace(self, host: _Tripwire) -> None:
+    async def test_file_system_reads_lists_and_writes_the_workspace(self, host: Tripwire) -> None:
         workspace = FakeWorkspace('files', dict(_WORKSPACE_FILES))
 
         seen = await _run(
@@ -239,7 +239,7 @@ class TestNoHostAccess:
         assert not (Path.cwd() / 'out.txt').exists()
         assert host.trips == []
 
-    async def test_shell_runs_commands_in_the_workspace(self, host: _Tripwire) -> None:
+    async def test_shell_runs_commands_in_the_workspace(self, host: Tripwire) -> None:
         workspace = FakeWorkspace('commands', dict(_WORKSPACE_FILES))
 
         seen = await _run(host, workspace, Shell(), ('run_command', {'command': 'cat notes.txt'}))
@@ -248,7 +248,7 @@ class TestNoHostAccess:
         assert any('cat notes.txt' in str(command) for command in workspace.commands)
         assert host.trips == []
 
-    async def test_repo_context_loads_instructions_from_the_workspace(self, host: _Tripwire) -> None:
+    async def test_repo_context_loads_instructions_from_the_workspace(self, host: Tripwire) -> None:
         workspace = FakeWorkspace('repo', dict(_WORKSPACE_FILES))
 
         seen = await _run(host, workspace, RepoContext())
@@ -258,7 +258,7 @@ class TestNoHostAccess:
         assert 'Host' not in instructions
         assert host.trips == []
 
-    async def test_skills_discovers_skills_in_the_workspace(self, host: _Tripwire) -> None:
+    async def test_skills_discovers_skills_in_the_workspace(self, host: Tripwire) -> None:
         workspace = FakeWorkspace('skills', dict(_WORKSPACE_FILES))
 
         # Loading the skill reads its body, a separate path from discovery; the body reaches the model after the load.

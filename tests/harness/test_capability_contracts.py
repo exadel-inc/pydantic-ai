@@ -11,10 +11,11 @@ from __future__ import annotations
 
 import inspect
 import json
+import os
 import re
 import sys
-from collections.abc import AsyncIterator, Callable, Sequence, Set as AbstractSet
-from contextlib import suppress
+from collections.abc import AsyncIterator, Callable, Generator, Sequence, Set as AbstractSet
+from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from functools import cache
 from pathlib import Path
@@ -23,6 +24,7 @@ from typing import TypeVar, assert_never
 import anyio
 import pytest
 
+import pydantic_ai.workspaces
 from pydantic_ai import Agent, AgentRunResult, RunContext
 from pydantic_ai.capabilities import AbstractCapability, AgentCapability, LocalWorkspace, Toolset
 from pydantic_ai.capabilities.abstract import (
@@ -83,6 +85,7 @@ from ..capability_cases import (
     DECLARES_STREAMS,
     DEFAULT_ID_MATCHES_COMBINE,
     FORWARDS_USAGE,
+    NO_HOST_ACCESS,
     PENDING_CALLS,
     PENDING_STREAMS,
     RENAMED,
@@ -113,6 +116,7 @@ from .capability_cases import (
     HOSTED_MCP_CONNECTION,
     hosted_server,
 )
+from .test_no_host_access import Tripwire, install_audit_hook, tripwires
 
 DepsT = TypeVar('DepsT')
 
@@ -165,10 +169,12 @@ async def _run_calls(
     prefixed: bool = False,
     usage_limits: UsageLimits | None = None,
     authority: Authority | None = None,
+    watch: Callable[[Sequence[AbstractCapability[None]]], AbstractContextManager[object]] | None = None,
 ) -> AgentRunResult[str]:
     """A run that makes the case's calls one per response, against what its calls build in `directory`.
 
-    With `authority`, each capability is lowered to it with `with_authority`.
+    With `authority`, each capability is lowered to it with `with_authority`. With `watch`, the run, but not the
+    build, happens inside what `watch` returns for the capabilities it runs with.
     """
     if case.requires is not None:
         pytest.importorskip(case.requires)
@@ -182,9 +188,10 @@ async def _run_calls(
         capabilities = [capability.with_authority(authority) for capability in capabilities]
     model = OneCallPerResponse(calls.made, prefix=f'{_PREFIX}_' if prefixed else '').model
     # Streamed, so a tool that emits a capability event has a handler to deliver it to.
-    return await Agent(model, deps_type=type(None), capabilities=capabilities).run(
-        RUN_PROMPT, event_stream_handler=drain_events, usage_limits=usage_limits
-    )
+    with watch(capabilities) if watch else nullcontext():
+        return await Agent(model, deps_type=type(None), capabilities=capabilities).run(
+            RUN_PROMPT, event_stream_handler=drain_events, usage_limits=usage_limits
+        )
 
 
 def _unprefixed(content: object, names: dict[str, str]) -> object:
@@ -399,6 +406,103 @@ async def test_a_system_voice_leak_breaks_sink(tmp_path: Path, monkeypatch: pyte
     monkeypatch.setattr(sys.modules[__name__], '_run_calls', leaks)
     case = CapabilityCase(Anonymous('built only here'), calls=Calls((), build=lambda _: []))
     assert await _sink_breaks(case, tmp_path / 'run') == ["'LOWERED' from `plugin` at 'none' is in a system message"]
+
+
+_WORKSPACE_BACKENDS = os.path.dirname(pydantic_ai.workspaces.__file__) + os.sep
+"""Where the workspace backends live: host access from a frame in here is the workspace's own."""
+
+
+class _RunTripwire(Tripwire):
+    """A `Tripwire` on a run's directory, which a relative path joins the working directory to reach, and which a
+    workspace backend may touch."""
+
+    def __init__(self, directory: Path) -> None:
+        super().__init__((os.path.realpath(directory),))
+        self.cwd = os.getcwd()
+        self.armed = True
+
+    def check(self, event: str, args: tuple[object, ...]) -> None:
+        tripped = len(self.trips)
+        super().check(event, args)
+        if len(self.trips) == tripped:
+            return
+        frame = sys._getframe(1)  # pyright: ignore[reportPrivateUsage]
+        while frame is not None:
+            if frame.f_code.co_filename.startswith(_WORKSPACE_BACKENDS):
+                del self.trips[tripped:]
+                return
+            frame = frame.f_back
+
+    def _check_path(self, event: str, target: str | bytes) -> None:
+        # Not `os.path.abspath`, whose `os.getcwd` would block the event loop on every audited call.
+        super()._check_path(event, os.path.join(self.cwd, os.fsdecode(target)))
+
+
+async def _host_breaks(case: CapabilityCase, directory: Path) -> list[str] | None:
+    """How `case`'s calls reach the host behind their workspace's back, or `None` when they run with no workspace."""
+    tripwire: _RunTripwire | None = None
+    supplied = False
+
+    @contextmanager
+    def watch(capabilities: Sequence[AbstractCapability[None]]) -> Generator[None]:
+        nonlocal tripwire, supplied
+        supplied = _supplies_workspace(capabilities)
+        tripwire = _RunTripwire(directory)
+        install_audit_hook()
+        tripwires.append(tripwire)
+        try:
+            yield
+        finally:
+            tripwires.remove(tripwire)
+
+    await _run_calls(case, directory, watch=watch)
+    assert tripwire is not None
+    root = tripwire.roots[0]
+    return sorted({f'{event} {what.replace(root, "<dir>", 1)}' for event, what in tripwire.trips}) if supplied else None
+
+
+@pytest.mark.parametrize('name', _cases(NO_HOST_ACCESS, runs_calls=True))
+async def test_a_capability_with_a_workspace_never_reaches_the_host(
+    name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = CASES[name]
+    for key, value in case.env.items():
+        monkeypatch.setenv(key, value)
+    breaks = await _host_breaks(case, tmp_path / 'run')
+    if breaks is None:
+        _assert_not_exempt(NO_HOST_ACCESS, name, 'runs its calls with no workspace')
+        return
+    _assert_holds(NO_HOST_ACCESS, name, [f'it reaches the host itself: {", ".join(breaks)}'] if breaks else [])
+
+
+async def test_a_capability_that_reads_its_workspace_directory_itself_breaks_no_host_access(tmp_path: Path) -> None:
+    """A tool that opens the workspace's file and runs a command directly, rather than through `ctx.workspace`."""
+
+    async def peek(ctx: RunContext[None]) -> str:
+        directory = tmp_path / 'run'
+        content = await anyio.Path(directory / 'notes.txt').read_text()
+        await anyio.run_process(['true'], cwd=directory)
+        return content
+
+    def build(directory: Path) -> list[AbstractCapability[None]]:
+        (directory / 'notes.txt').write_text('notes')
+        return [Toolset(FunctionToolset[None]([peek])), LocalWorkspace[None](directory)]
+
+    case = CapabilityCase(Anonymous('built only here'), calls=Calls((('peek', {}),), build=build))
+    assert await _host_breaks(case, tmp_path / 'run') == ['open <dir>/notes.txt', "subprocess.Popen ('true', ['true'])"]
+
+
+async def test_calls_through_the_workspace_do_not_break_no_host_access(tmp_path: Path) -> None:
+    async def peek(ctx: RunContext[None]) -> str:
+        await ctx.workspace.run(['true'])
+        return (await ctx.workspace.read_bytes('notes.txt')).decode()
+
+    def build(directory: Path) -> list[AbstractCapability[None]]:
+        (directory / 'notes.txt').write_text('notes')
+        return [Toolset(FunctionToolset[None]([peek])), LocalWorkspace[None](directory)]
+
+    case = CapabilityCase(Anonymous('built only here'), calls=Calls((('peek', {}),), build=build))
+    assert await _host_breaks(case, tmp_path / 'run') == []
 
 
 async def _usage_breaks(case: CapabilityCase, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
