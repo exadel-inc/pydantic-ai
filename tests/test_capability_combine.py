@@ -1256,6 +1256,25 @@ async def test_a_session_level_instrumentation_supersedes_the_agent_level_one() 
         with pytest.raises(Exception, match='Realtime sessions do not support workspaces yet'):
             await resolution.run_context.workspace.working_dir()
 
+    # A history recorded in a workspace isn't silently dropped by an agent with no workspace capability: the
+    # session can't reach that workspace, so it is unavailable rather than core's no-workspace placeholder.
+    from pydantic_ai.workspaces import WorkspaceRef
+    from pydantic_ai.workspaces.unavailable import NO_WORKSPACE, UnavailableWorkspace
+
+    history: list[ModelMessage] = [
+        ModelRequest.user_text_prompt('hi'),
+        ModelResponse(parts=[TextPart('hello')], workspace_ref=WorkspaceRef(provider='modal', id='sb-1')),
+    ]
+    async with Agent(TestModel())._resolve_realtime_session(  # pyright: ignore[reportPrivateUsage]
+        _StubRealtimeModel(), message_history=history
+    ) as resolution:
+        backend = resolution.run_context.workspace.backend
+        assert isinstance(backend, UnavailableWorkspace)
+        assert backend is not NO_WORKSPACE
+        assert backend.reason == snapshot(
+            'The message history continues in workspace `modal:sb-1`, but realtime sessions do not support workspaces yet.'
+        )
+
 
 async def test_two_capabilities_on_one_agent_merge_rather_than_override() -> None:
     """Within a layer they are one configuration stated twice, so both sides' domains survive.

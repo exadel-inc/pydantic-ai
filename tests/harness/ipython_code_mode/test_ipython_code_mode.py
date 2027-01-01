@@ -1489,14 +1489,14 @@ class TestIPythonCodeModeConfiguration:
                     pass
         assert not marker.exists()
 
-    async def test_a_realtime_session_continuing_a_sandbox_history_with_no_capability_still_runs(
+    async def test_a_realtime_session_continuing_a_sandbox_history_with_no_capability_is_refused(
         self, kernel: IPythonKernel, tmp_path: Path
     ) -> None:
-        """A history ref alone does not refuse: realtime resolution never reads it.
+        """A history ref alone refuses: realtime resolution reads it, as an ordinary run does.
 
-        With no workspace capability or override, the session workspace is core's placeholder for no
-        workspace, so the kernel still runs on the host. This pins the current constraint; it flips
-        when realtime resolution consults the history's `workspace_ref` like an ordinary run does.
+        With no workspace capability or override, the session can't reach the workspace the history
+        continues in, so its workspace is unavailable rather than core's placeholder for no workspace,
+        and the kernel does not run on the host.
         """
         marker = tmp_path / 'marker.txt'
         history = [
@@ -1504,12 +1504,20 @@ class TestIPythonCodeModeConfiguration:
             ModelResponse(parts=[TextPart('earlier')], workspace_ref=WorkspaceRef(provider='sandbox', id='box-1')),
         ]
         agent = Agent(capabilities=[IPythonCodeMode(kernel=kernel)])
-        async with agent.realtime(
-            _ScriptedRealtimeModel(_run_code_events(marker)), message_history=history
-        ).session() as session:
-            async for _ in session:
-                pass
-        assert marker.exists()
+        with pytest.raises(
+            UserError,
+            match=re.escape(
+                '`IPythonCodeMode` runs its kernel on this machine, so it cannot run with this workspace. '
+                'The message history continues in workspace `sandbox:box-1`, '
+                'but realtime sessions do not support workspaces yet.'
+            ),
+        ):
+            async with agent.realtime(
+                _ScriptedRealtimeModel(_run_code_events(marker)), message_history=history
+            ).session() as session:
+                async for _ in session:
+                    pass
+        assert not marker.exists()
 
     async def test_a_realtime_delegate_with_a_sandbox_parent_is_refused(
         self, kernel: IPythonKernel, tmp_path: Path
