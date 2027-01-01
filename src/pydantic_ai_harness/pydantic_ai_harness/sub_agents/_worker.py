@@ -46,7 +46,7 @@ from pydantic_ai_harness.sub_agents._events import (
     task_mailbox,
 )
 from pydantic_ai_harness.sub_agents._parent_message import DelegatedTask, task_message
-from pydantic_ai_harness.sub_agents._tasks import CANCELLED_ANSWER
+from pydantic_ai_harness.sub_agents._tasks import CANCELLED_ANSWER, unread_messages_note
 from pydantic_ai_harness.sub_agents._toolset import delegation_level
 from pydantic_ai_harness.sub_agents._transport import SubAgentTransport
 
@@ -68,6 +68,8 @@ class _WorkerLink(TaskLink):
         self._ctx: RunContext[Any] | None = None
         self._stop_requested = False
         self._pending_messages: list[TaskSteeredEvent] = []
+        self._queued: dict[str, TaskSteeredEvent] = {}
+        """Messages queued on the current attempt's run, by enqueue ID."""
         self._answers: dict[str, tuple[anyio.Event, list[str]]] = {}
 
     def stopping(self) -> bool:
@@ -85,22 +87,40 @@ class _WorkerLink(TaskLink):
         await answered.wait()
         return answer[0]
 
-    def steer(self, ctx: RunContext[Any], message: TaskSteeredEvent) -> None:
+    def steer(self, ctx: RunContext[Any], message: TaskSteeredEvent) -> str | None:
         """Queue the delegating agent's message on the task's run, with the authority the message carries.
 
-        A run that has read its last queued messages drops it, as a local task does.
+        Returns the enqueue ID, or `None` once the run has read its last queued messages and takes no more.
         """
-        enqueue_while_open(ctx, task_message(message.message, message.task_authority), priority='asap')
+        return enqueue_while_open(ctx, task_message(message.message, message.task_authority), priority='asap')
 
     async def wrap_run(self, ctx: RunContext[Any], *, handler: WrapRunHandler) -> Any:
         self._ctx = ctx
-        for message in self._pending_messages:
-            self.steer(ctx, message)
-        self._pending_messages.clear()
+        pending, self._pending_messages = self._pending_messages, []
+        for message in pending:
+            self._deliver(ctx, message)
         try:
             return await handler()
         finally:
             self._ctx = None
+            # What this attempt did not read, still in its queue, goes to a retry, or into the task's failure report.
+            unread = {queued.enqueue_id for queued in ctx.pending_messages or ()}
+            self._pending_messages[:0] = [
+                message for enqueue_id, message in self._queued.items() if enqueue_id in unread
+            ]
+            self._queued.clear()
+
+    def failure(self, error: str) -> str:
+        """The task's failure report: `error`, and the messages it was sent but did not read."""
+        if not self._pending_messages:
+            return error
+        return f'{error}\n\n{unread_messages_note([message.message for message in self._pending_messages])}'
+
+    def _deliver(self, ctx: RunContext[Any], message: TaskSteeredEvent) -> None:
+        if (enqueue_id := self.steer(ctx, message)) is None:
+            self._pending_messages.append(message)
+        else:
+            self._queued[enqueue_id] = message
 
     async def receive(self) -> None:
         """Handle the messages the delegating run sends the running task, until cancelled."""
@@ -123,7 +143,7 @@ class _WorkerLink(TaskLink):
         if self._ctx is None:
             self._pending_messages.append(message)
         else:
-            self.steer(self._ctx, message)
+            self._deliver(self._ctx, message)
 
     def _handle_answer(self, message: TaskAnsweredEvent) -> None:
         if (waiter := self._answers.pop(message.question_id, None)) is not None:
@@ -328,11 +348,15 @@ class SubAgentWorker(Generic[AgentDepsT]):
             except UserError:
                 raise
             except UsageLimitExceeded as exc:
-                return TaskFailedEvent(task_id=task_id, agent_name=agent_name, error=str(exc), usage=usage)
+                return TaskFailedEvent(
+                    task_id=task_id, agent_name=agent_name, error=link.failure(str(exc)), usage=usage
+                )
             except Exception as exc:
                 error = f'{type(exc).__name__}: {exc}'
                 if attempt > self.retries:
-                    return TaskFailedEvent(task_id=task_id, agent_name=agent_name, error=error, usage=usage)
+                    return TaskFailedEvent(
+                        task_id=task_id, agent_name=agent_name, error=link.failure(error), usage=usage
+                    )
                 await self.transport.send(
                     TaskRetriedEvent(task_id=task_id, agent_name=agent_name, attempt=attempt + 1, error=error)
                 )

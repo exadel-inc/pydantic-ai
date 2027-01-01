@@ -64,7 +64,7 @@ from pydantic_ai_harness.step_persistence import StepPersistence, StepStore
 from pydantic_ai_harness.step_persistence.conversations import process_running
 from pydantic_ai_harness.sub_agents._errors import format_classified_error
 from pydantic_ai_harness.sub_agents._events import DelegationOutcome, bounded_text
-from pydantic_ai_harness.sub_agents._parent_message import TaskAuthority
+from pydantic_ai_harness.sub_agents._parent_message import ParentMessagePart, TaskAuthority
 
 if TYPE_CHECKING:
     from types import TracebackType
@@ -733,6 +733,10 @@ class DelegationTasks:
         ] = {}
         self._steering: dict[str, list[Callable[[ModelRequestPart], str | None]]] = {}
         self._unsteered: dict[str, list[ModelRequestPart]] = {}
+        self._steered: dict[str, dict[str, ModelRequestPart]] = {}
+        """Steering queued on each child's run and not yet read, by the child's ID and then by enqueue ID."""
+        self._unsteerable: set[str] = set()
+        """Running children whose run takes no more steering, as it is settling."""
         self._queued: dict[str, tuple[str, int]] = {}
         # Where the delegating run's model made each task's current call.
         self._dispatch: dict[str, Dispatch] = {}
@@ -1481,7 +1485,8 @@ class DelegationTasks:
         finally:
             _CURRENT.reset(current)
             _CHILD.reset(token)
-            self._unsteered.pop(record.id, None)
+            self._unsteerable.discard(record.id)
+            self._report_unread(record)
             self._live.pop(record.id, None)
             self._stops.discard(record.id)
             record.status, record.finished_at = 'finished', time.time()
@@ -1538,8 +1543,6 @@ class DelegationTasks:
             if worker is not None:
                 await asyncio.gather(worker, return_exceptions=True)
             if record.status == 'running':
-                # Its run never started to read steering sent meanwhile.
-                self._unsteered.pop(task_id, None)
                 self._settle_unstarted(record)
                 await self.notify(record)
             await self.save(record)
@@ -1660,22 +1663,30 @@ class DelegationTasks:
         Text is a user message, such as the user's own words from a UI. A part goes as it is, such as the
         delegating agent's message that `message_task` sends for the delegating model.
 
-        Returns `False` when the child is not running, so a caller can offer to resume it instead.
-        A message sent before the child's run starts waits for it, and is dropped if the child is stopped
-        first; one sent as its final response settles may arrive too late for it to read. Raises `ValueError` for blank text and `KeyError`
-        for an unknown task.
+        Returns `False` when the child is not running, or its run has read its last queued messages and is
+        settling, so a caller can offer to resume it instead. A message sent before the child's run starts waits
+        for it. A message the child accepted but did not read, as it was stopped or failed first, is added to its
+        report. Raises `ValueError` for blank text and `KeyError` for an unknown task.
         """
         if isinstance(text, str) and not text.strip():
             raise ValueError('Steering text must not be empty')
-        if self.records[task_id].status != 'running':
+        if self.records[task_id].status != 'running' or task_id in self._unsteerable:
             return False
         part = UserPromptPart(text) if isinstance(text, str) else text
         steering = self._steering.get(task_id)
         if steering is None:
             self._unsteered.setdefault(task_id, []).append(part)
+        elif (enqueue_id := steering[-1](part)) is None:
+            return False
         else:
-            steering[-1](part)
+            self._steered.setdefault(task_id, {})[enqueue_id] = part
         return True
+
+    def _report_unread(self, record: DelegationTask) -> None:
+        """Add the steering `record`'s run accepted but did not read to its report, so its parent can send it again."""
+        unread = [*self._unsteered.pop(record.id, ()), *self._steered.pop(record.id, {}).values()]
+        if unread:
+            record.output = f'{record.output}\n\n{unread_messages_note([steering_text(part) for part in unread])}'
 
     def history(self, task_id: str) -> list[ModelMessage]:
         """Independent replay history; callers cannot mutate the saved child through it.
@@ -1777,16 +1788,14 @@ class DelegationTasks:
 
         self._receivers.setdefault(key, []).append(receive)
         if steer is not None and parent_id is not None:
-            self._steering.setdefault(parent_id, []).append(steer)
-            for part in self._unsteered.pop(parent_id, ()):
-                steer(part)
+            self._attach_steering(parent_id, steer)
         self.queue_reports(conversation_id=conversation_id, parent_id=parent_id)
         try:
             yield
         finally:
             unregister_from_stack(self._receivers, key, receive)
             if steer is not None and parent_id is not None:
-                unregister_from_stack(self._steering, parent_id, steer)
+                self._detach_steering(parent_id, steer)
             self._queued = {
                 enqueue_id: identity for enqueue_id, identity in self._queued.items() if enqueue_id not in queued
             }
@@ -1797,6 +1806,21 @@ class DelegationTasks:
                     question.queued = False
             # Another run of the same parent may still be receiving: it gets what this one could not deliver.
             self.queue_reports(conversation_id=conversation_id, parent_id=parent_id)
+
+    def _attach_steering(self, task_id: str, steer: Callable[[ModelRequestPart], str | None]) -> None:
+        """Steer `task_id` through `steer`, which first gets what was sent before its run started."""
+        self._steering.setdefault(task_id, []).append(steer)
+        for part in self._unsteered.pop(task_id, ()):
+            if (enqueue_id := steer(part)) is None:
+                self._unsteered.setdefault(task_id, []).append(part)
+            else:
+                self._steered.setdefault(task_id, {})[enqueue_id] = part
+
+    def _detach_steering(self, task_id: str, steer: Callable[[ModelRequestPart], str | None]) -> None:
+        """Stop steering `task_id` through `steer`: once none is left, its run is settling and takes no more."""
+        unregister_from_stack(self._steering, task_id, steer)
+        if task_id not in self._steering:
+            self._unsteerable.add(task_id)
 
     async def held_in_history(self, messages: Sequence[ModelMessage]) -> None:
         """Count the reports and questions `messages` already hold as delivered, so a run doesn't take them again.
@@ -1828,6 +1852,8 @@ class DelegationTasks:
     async def acknowledge(self, enqueue_id: str) -> None:
         """Persist delivery only after core confirms it entered message history."""
         self._queued_questions.pop(enqueue_id, None)
+        for steered in self._steered.values():
+            steered.pop(enqueue_id, None)
         identity = self._queued.pop(enqueue_id, None)
         if identity is not None:
             task_id, generation = identity
@@ -1853,6 +1879,8 @@ class DelegationTasks:
         """Settle a task that was stopped before it got a worker, and wake whoever waits for it."""
         record.status, record.outcome = 'finished', 'cancelled'
         record.output, record.finished_at = UNSTARTED_OUTPUT, time.time()
+        # Its run never started to read steering sent meanwhile.
+        self._report_unread(record)
         self._withhold_cancelled_report(record)
         # It may have held back the reports of the tasks the model called after it.
         self.queue_reports(conversation_id=record.conversation_id, parent_id=record.parent_id)
@@ -2074,6 +2102,21 @@ def tasks_of_run(
     return _CURRENT.get(), _CHILD.get()
 
 
+def steering_text(part: ModelRequestPart) -> str:
+    """The text of a message sent to a running task, as the note on its report quotes it."""
+    if isinstance(part, UserPromptPart):
+        content = part.content
+        return content if isinstance(content, str) else ' '.join(item for item in content if isinstance(item, str))
+    if isinstance(part, ParentMessagePart):
+        return part.content
+    return str(part)
+
+
+def unread_messages_note(messages: Sequence[str]) -> str:
+    """The note on a task's report listing the messages its delegating agent sent that it did not read."""
+    return 'The task did not read these messages sent to it:\n\n' + '\n\n'.join(messages)
+
+
 class DelegationReports(AbstractCapability[object]):
     """Use core's queued-message seam for automated reports."""
 
@@ -2102,7 +2145,7 @@ class DelegationReports(AbstractCapability[object]):
             conversation_id=self.conversation_id,
             parent_id=self.task_id,
             enqueue=lambda part: enqueue_while_open(ctx, part, priority=self.priority),
-            # Like a report, steering a run that has read its last queued messages is dropped.
+            # Steering a run that has read its last queued messages is refused, so the sender is told.
             steer=lambda part: enqueue_while_open(ctx, part, priority='asap'),
         ):
             result = await handler()
