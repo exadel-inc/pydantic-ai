@@ -7773,7 +7773,10 @@ async def test_openai_responses_thinking_without_summary(allow_model_requests: N
             'https://chatgpt.com/backend-api/codex',
             'openai-codex',
             'enc',
-            {'summary': [], 'encrypted_content': 'enc', 'type': 'reasoning'},
+            # Codex history sent to the OpenAI API: the Codex backend is its own encryption domain, so dropping its
+            # encrypted reasoning now wins over replaying it. The API accepts it without an error but silently ignores
+            # it; the reasoning would go as summary text, and here there is none, so no reasoning item is sent at all.
+            None,
             id='other-endpoint',
         ),
         pytest.param(
@@ -7813,7 +7816,7 @@ async def test_openai_responses_encrypted_reasoning_id_only_to_same_endpoint(
     provider_url: str | None,
     part_provider: str,
     signature: str | None,
-    expected: dict[str, object],
+    expected: dict[str, object] | None,
 ):
     """Reasoning is sent back with the ID it was recorded under only when it's from this provider and endpoint.
 
@@ -7839,7 +7842,7 @@ async def test_openai_responses_encrypted_reasoning_id_only_to_same_endpoint(
         model_settings=cast(OpenAIResponsesModelSettings, model.settings or {}),
         model_request_parameters=ModelRequestParameters(),
     )
-    assert [m for m in openai_messages if m.get('type') == 'reasoning'] == [expected]
+    assert [m for m in openai_messages if m.get('type') == 'reasoning'] == ([expected] if expected else [])
 
 
 @pytest.mark.parametrize(
