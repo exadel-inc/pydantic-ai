@@ -153,6 +153,33 @@ def _pairs(substitutes: Sequence[ModelMessage], item: _Aligned) -> bool:
     return len({id(substitute) for substitute in substitutes}) == len(substitutes) == item.end - item.start
 
 
+def _stand_ins(
+    history: Sequence[ModelMessage],
+    item: _Aligned,
+    substitutes: Sequence[ModelMessage],
+    persistent: dict[int, ModelMessage],
+    sent: dict[int, ModelMessage],
+    substituted: list[tuple[int, ModelRequestPart]],
+) -> list[tuple[ModelMessage, tuple[int, int]]]:
+    """What the compaction is given for `substitutes` of `item`'s originals, with the range of `history` each stands for.
+
+    A copy, or a run of as many distinct substitutes as originals, stands in for its originals one for one, and
+    records each original in `persistent`, `sent` and `substituted`.
+    """
+    if item.kind != 'copy' and not _pairs(substitutes, item):
+        # Messages standing in for a different number of others can't be told apart, so they're one substitution.
+        return [(substitute, (item.start, item.end)) for substitute in substitutes]
+    stand_ins: list[tuple[ModelMessage, tuple[int, int]]] = []
+    for offset, substitute in enumerate(substitutes):
+        original = history[item.start + offset]
+        version = _without_insertions(original, substitute)
+        persistent[id(version)] = original
+        sent[id(version)] = substitute
+        substituted.extend(_substituted_parts(original, version))
+        stand_ins.append((version, (item.start + offset, item.start + offset + 1)))
+    return stand_ins
+
+
 def _standing_originals(
     history: Sequence[ModelMessage], messages: Sequence[ModelMessage]
 ) -> list[tuple[int, SystemPromptPart]]:
@@ -247,22 +274,10 @@ class CompactionView:
             if item.kind == 'same':
                 messages.append(history[item.start])
                 origins.append((item.start, item.end))
-            elif item.kind == 'copy' or _pairs(view[index:run_end], item):
-                # A copy, or a run of as many distinct substitutes as originals, each standing in for its own.
-                for offset, substitute in enumerate(view[index:run_end]):
-                    original = history[item.start + offset]
-                    version = _without_insertions(original, substitute)
-                    messages.append(version)
-                    origins.append((item.start + offset, item.start + offset + 1))
-                    persistent[id(version)] = original
-                    sent[id(version)] = substitute
-                    substituted.extend(_substituted_parts(original, version))
             else:
-                # Messages standing in for a different number of others can't be told apart, so they're one
-                # substitution.
-                for substitute in view[index:run_end]:
-                    messages.append(substitute)
-                    origins.append((item.start, item.end))
+                for message, origin in _stand_ins(history, item, view[index:run_end], persistent, sent, substituted):
+                    messages.append(message)
+                    origins.append(origin)
             index = run_end
         return cls(
             history,
