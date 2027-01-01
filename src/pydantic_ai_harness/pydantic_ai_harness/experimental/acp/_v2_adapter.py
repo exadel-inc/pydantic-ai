@@ -332,8 +332,8 @@ class PydanticAIACPv2Agent(Generic[AgentDepsT, OutputDataT]):
             session_config: Optional factory called once per session with the client's
                 [`ACPv2Session`][pydantic_ai_harness.experimental.acp.ACPv2Session] setup (its `cwd`,
                 MCP servers, and v2 capabilities; ACP v2 has no client fs/terminal RPCs). Returns an
-                [`ACPSessionConfig`][pydantic_ai_harness.experimental.acp.ACPSessionConfig]. May be
-                sync or async.
+                [`ACPSessionConfig`][pydantic_ai_harness.experimental.acp.ACPSessionConfig], whose
+                optional `agent` replaces `agent` for that session. May be sync or async.
             permission_policy: Optional function deciding the scope under which an "always
                 allow"/"always reject" decision is remembered. Defaults to the exact call (tool
                 name plus arguments).
@@ -734,8 +734,9 @@ class PydanticAIACPv2Agent(Generic[AgentDepsT, OutputDataT]):
         stop_reason: str = 'end_turn'
         deferred_results: DeferredToolResults | None = None
         run_input: list[UserContent] | None = user_content
-        output_type = [self._agent.output_type, DeferredToolRequests]
-        approval_names, known_non_approval_names = scan_approval_names(self._agent, config)
+        agent = self._session_agent(config)
+        output_type = [agent.output_type, DeferredToolRequests]
+        approval_names, known_non_approval_names = scan_approval_names(agent, config)
         turn = _V2TurnState(
             conn=conn,
             session_id=state.session_id,
@@ -756,7 +757,7 @@ class PydanticAIACPv2Agent(Generic[AgentDepsT, OutputDataT]):
             await conn.session_update(session_id=state.session_id, update=running)
             while True:
                 with capture_run_messages() as captured:
-                    async with self._agent.run_stream_events(
+                    async with agent.run_stream_events(
                         run_input,
                         message_history=history,
                         deferred_tool_results=deferred_results,
@@ -874,6 +875,12 @@ class PydanticAIACPv2Agent(Generic[AgentDepsT, OutputDataT]):
             await self._emit_text(turn, delta.content_delta, thought=False)
         elif isinstance(delta, ThinkingPartDelta) and delta.content_delta:
             await self._emit_text(turn, delta.content_delta, thought=True)
+
+    def _session_agent(
+        self, config: ACPSessionConfig[AgentDepsT]
+    ) -> AbstractAgent[AgentDepsT, OutputDataT] | AbstractAgent[AgentDepsT, object]:
+        """The agent running this session: the session's own, else the adapter's."""
+        return self._agent if config.agent is None else config.agent
 
     async def _send_update(self, turn: _V2TurnState, update: v2_schema.SessionUpdate) -> None:
         turn.updates.append(update)

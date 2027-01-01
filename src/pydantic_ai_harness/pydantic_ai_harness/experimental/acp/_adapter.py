@@ -254,8 +254,8 @@ class PydanticAIACPAgent(acp.Agent, Generic[AgentDepsT, OutputDataT]):
                 [`ACPSession`][pydantic_ai_harness.experimental.acp.ACPSession] setup (its `cwd`, MCP servers,
                 and capabilities). It returns an
                 [`ACPSessionConfig`][pydantic_ai_harness.experimental.acp.ACPSessionConfig] whose `deps`,
-                `capabilities`, `toolsets`, and optional `workspace` are applied to every run in that session. May be
-                sync or async.
+                `capabilities`, `toolsets`, and optional `workspace` are applied to every run in that session,
+                and whose optional `agent` replaces `agent` for that session. May be sync or async.
             permission_policy: Optional function deciding the scope under which an "always
                 allow"/"always reject" decision is remembered. Defaults to the exact call (tool
                 name plus arguments).
@@ -763,13 +763,14 @@ class PydanticAIACPAgent(acp.Agent, Generic[AgentDepsT, OutputDataT]):
         captured: list[ModelMessage],
     ) -> AgentRunResult[object]:
         config = state.config
+        agent = self._session_agent(config)
         with capture_run_messages() as pass_captured:
             try:
-                async with self._agent.run_stream_events(
+                async with agent.run_stream_events(
                     run_input,
                     message_history=history,
                     deferred_tool_results=deferred_results,
-                    output_type=[self._agent.output_type, DeferredToolRequests],
+                    output_type=[agent.output_type, DeferredToolRequests],
                     deps=config.deps,
                     capabilities=[*(config.capabilities or ()), model_hooks],
                     toolsets=config.toolsets,
@@ -1080,7 +1081,13 @@ class PydanticAIACPAgent(acp.Agent, Generic[AgentDepsT, OutputDataT]):
 
     def _scan_approval_names(self, config: ACPSessionConfig[AgentDepsT]) -> tuple[frozenset[str], frozenset[str]]:
         """Split the statically visible tools into those that require approval and those that don't."""
-        return scan_approval_names(self._agent, config)
+        return scan_approval_names(self._session_agent(config), config)
+
+    def _session_agent(
+        self, config: ACPSessionConfig[AgentDepsT]
+    ) -> AbstractAgent[AgentDepsT, OutputDataT] | AbstractAgent[AgentDepsT, object]:
+        """The agent running this session: the session's own, else the adapter's."""
+        return self._agent if config.agent is None else config.agent
 
     async def _request_permission(
         self,
