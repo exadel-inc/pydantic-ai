@@ -71,6 +71,7 @@ from pydantic_ai_pax.plugins.process_plugins import LiveRuntime, ProcessPlugins,
 from pydantic_ai_pax.runtime.permissions import (
     PROTECTED_COMMANDS,
     KeepDelegatesChecked,
+    PaxPermissions,
     managed_layer,
     protected_paths,
     without_interactive_handlers,
@@ -130,7 +131,7 @@ def _read_only_permissions(
     store: SettingsStore, managed: LoadedManaged | None, *rules: PermissionRule[None]
 ) -> Permissions[None]:
     """`Permissions('read-only')` with the managed layer, asking every time before a change to Pax's or Git's settings."""
-    return Permissions[None](
+    return PaxPermissions[None](
         'read-only',
         rules=rules,
         protected_paths=protected_paths(store, managed),
