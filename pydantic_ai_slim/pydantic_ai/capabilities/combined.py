@@ -713,12 +713,14 @@ class CombinedCapability(AbstractCapability[AgentDepsT]):
     def get_native_tools(self) -> Sequence[AgentNativeTool[AgentDepsT]]:
         native_tools: list[AgentNativeTool[AgentDepsT]] = []
         for capability in self._dispatch:
-            cap_native_tools = capability.get_native_tools() or []
-            if capability.defer_loading is not True:
-                native_tools.extend(cap_native_tools)
-                continue
+            for native_tool in capability.get_native_tools() or []:
+                if capability.defer_loading is not True and not callable(native_tool):
+                    native_tools.append(native_tool)
+                    continue
 
-            native_tools.extend(_DeferredNativeTool(capability, native_tool) for native_tool in cap_native_tools)
+                # A native tool function runs as its capability, as its toolset does, so it can use
+                # `ctx.instrumentation`; a deferred capability's contributes nothing until it's loaded.
+                native_tools.append(_DeferredNativeTool(capability, native_tool))
         return native_tools
 
     @property
@@ -2088,9 +2090,10 @@ def _ctx_for_cap(capability: AbstractCapability[AgentDepsT], ctx: RunContext[Age
 
 @dataclass(frozen=True)
 class _DeferredNativeTool:
-    """A native tool of a deferred capability, resolved to the tool only while the capability is active.
+    """A native tool function of a capability, called with a context attributed to that capability.
 
-    Keeps the capability it belongs to, so a request that unloads the capability can drop the tool it had resolved.
+    A deferred capability's resolves to the tool only while the capability is active. Keeps the capability it belongs
+    to, so a request that unloads a deferred capability can drop the tool it had resolved.
     """
 
     capability: AbstractCapability[Any]
