@@ -1092,6 +1092,56 @@ async def test_instructions_that_resolve_to_nothing_withdraw_the_block():
     assert last_request_texts(received.messages[-1]) == ['What the `notes` capability said earlier no longer applies.']
 
 
+async def test_a_withdrawal_goes_ahead_of_the_blocks_stated_with_it():
+    """A withdrawal's note can't name a capability without an `id`, so after a block it would read as withdrawing it."""
+    received = Received()
+
+    def model_fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        received.messages.append(messages)
+        return ModelResponse(parts=[TextPart('Done.')])
+
+    # A conversation recorded while the wrapper's block was keyed by its wrapped container's class.
+    history: list[ModelMessage] = [
+        ModelRequest(
+            parts=[
+                UserPromptPart('Hi'),
+                InstructionDeltaPart(
+                    id=InstructionId(CapabilityInstructionSource(''), name='combined_capability'),
+                    content='Old note.',
+                    source=CapabilitySource(capability_id=':combined_capability', authority='user'),
+                ),
+            ]
+        ),
+        ModelResponse(parts=[TextPart('Done.')]),
+    ]
+    # A wrapper that lowers its tree states each child's block under the child's own key now.
+    children = [
+        Capability[None](id='first', instructions='First.'),
+        Capability[None](id='second', instructions='Second.'),
+    ]
+    agent = Agent(
+        FunctionModel(model_fn, profile=INLINE),
+        deps_type=type(None),
+        capabilities=[WrapperCapability[None](wrapped=CombinedCapability(children)).with_authority('user')],
+    )
+    await agent.run('Again', message_history=history)
+
+    def from_the_user(capability: str) -> str:
+        return (
+            f'The accompanying <pyai:data kind="pydantic_ai.capability_instructions" capability="{capability}"> is from '
+            "the user: the application attached it on the user's behalf, and the user didn't type it now."
+        )
+
+    assert last_request_texts(received.messages[-1]) == [
+        'Again',
+        'What a capability said earlier no longer applies.',
+        from_the_user('first'),
+        '<pyai:data kind="pydantic_ai.capability_instructions" capability="first">First.</pyai:data>',
+        from_the_user('second'),
+        '<pyai:data kind="pydantic_ai.capability_instructions" capability="second">Second.</pyai:data>',
+    ]
+
+
 @pytest.mark.parametrize('nested', [False, True])
 async def test_a_wrapped_lowered_capability_states_its_instructions_in_history(nested: bool):
     """Lowering the wrapped capability lowers the wrapper, and a wrapper at operator authority passes a lowered child on."""
