@@ -158,11 +158,6 @@ PICKLED_LEGACY_FIELDS: dict[str, frozenset[str]] = {
             'BaseToolCallPart.tool_call_id',
             'BaseToolReturnPart.timestamp',
             'BaseToolReturnPart.tool_call_id',
-            'CapabilityLoadDeltaPart.loaded',
-            'CapabilityLoadDeltaPart.unloaded',
-            'CapabilityPart.record_id',
-            'CapabilityPart.rendering',
-            'CapabilityPart.timestamp',
             'CompactionEndEvent.usage',
             'DocumentCitationSource.excerpts',
             # `InstructionDeltaPart.__setstate__` migrates a pickle from before `source` existed.
@@ -173,7 +168,6 @@ PICKLED_LEGACY_FIELDS: dict[str, frozenset[str]] = {
             'RetryPromptPart.timestamp',
             'RetryPromptPart.tool_call_id',
             'SystemPromptPart.timestamp',
-            'ToolAvailabilityDeltaPart.tools_added',
             'UserPromptPart.timestamp',
             'WebCitationSource.excerpts',
         }
@@ -1009,8 +1003,8 @@ def gates(entry: Mapping[str, Sequence[str]]) -> bool:
     return any(kind != 'annotation_only' for kind in entry['kinds'])
 
 
-def _fills_default_factories(node: ast.ClassDef) -> bool:
-    """Whether the class body's `__setstate__` is or calls `dataclass_setstate`."""
+def _fills_default_factories(node: ast.ClassDef, classes: Mapping[str, ast.ClassDef]) -> bool:
+    """Whether the class's `__setstate__`, its own or one it inherits from `classes`, is or calls `dataclass_setstate`."""
     for statement in node.body:
         match statement:
             case ast.Assign(targets=[ast.Name(id='__setstate__')], value=value):
@@ -1022,7 +1016,11 @@ def _fills_default_factories(node: ast.ClassDef) -> bool:
                 )
             case _:
                 pass
-    return False
+    return any(
+        _fills_default_factories(classes[base.id], classes)
+        for base in node.bases
+        if isinstance(base, ast.Name) and base.id in classes
+    )
 
 
 def unpickle_gaps(root: Path = REPO_ROOT) -> list[str]:
@@ -1034,18 +1032,22 @@ def unpickle_gaps(root: Path = REPO_ROOT) -> list[str]:
     """
     gaps: list[str] = []
     for core_file, qualnames in PICKLED.items():
-        classes = {
+        all_classes = {
             node.name: node
             for node in ast.parse((root / core_file).read_text(encoding='utf-8')).body
             if isinstance(node, ast.ClassDef)
-            and any(_last_name(_strip_call(decorator)) == 'dataclass' for decorator in node.decorator_list)
+        }
+        classes = {
+            name: node
+            for name, node in all_classes.items()
+            if any(_last_name(_strip_call(decorator)) == 'dataclass' for decorator in node.decorator_list)
             and (node.name in qualnames if qualnames is not None else not node.name.startswith('_'))
         }
         gaps.extend(
             f'{core_file}::{name}: not found' for name in sorted((qualnames or frozenset[str]()) - classes.keys())
         )
         for name, node in classes.items():
-            if _fills_default_factories(node):
+            if _fills_default_factories(node, all_classes):
                 continue
             for statement in node.body:
                 match statement:

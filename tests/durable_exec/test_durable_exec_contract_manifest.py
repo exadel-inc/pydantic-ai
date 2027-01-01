@@ -723,7 +723,7 @@ def test_main_writes_then_checks_the_manifest(
 def test_unpickle_gaps_flags_a_new_default_factory_field(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ):
-    """A `default_factory` field a legacy pickle lacks is flagged unless `__setstate__` fills it or it predates pickling."""
+    """A `default_factory` field a legacy pickle lacks is flagged unless `__setstate__`, own or inherited, fills it or it predates pickling."""
     core = tmp_path / 'core.py'
     core.write_text(
         textwrap.dedent(
@@ -754,6 +754,11 @@ def test_unpickle_gaps_flags_a_new_default_factory_field(
 
                 def __setstate__(self, state):
                     _utils.dataclass_setstate(self, {'added': [], **state})
+
+
+            @dataclass
+            class Inherited(Filled):
+                more: list[str] = field(default_factory=list)
 
 
             @dataclass

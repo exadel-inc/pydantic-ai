@@ -1680,6 +1680,8 @@ class ToolReturn(_RecordsContentFiles, Generic[_ToolReturnValueT]):
 
     kind: Literal['tool-return'] = 'tool-return'
 
+    __setstate__ = _utils.dataclass_setstate
+
     __repr__ = _utils.dataclasses_no_defaults_repr
 
 
