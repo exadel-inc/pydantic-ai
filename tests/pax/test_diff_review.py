@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import io
 import os
 import stat
 import subprocess
@@ -12,7 +14,18 @@ from pathlib import Path
 import pytest
 from anyio import to_thread
 from inline_snapshot import snapshot
+from rich.console import Console
 
+from pydantic_ai import Agent
+from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart
+from pydantic_ai.models.test import TestModel
+from pydantic_ai_harness.step_persistence.conversations import ConversationSummary, GitCheckout, SqliteSessionStore
+from pydantic_ai_harness.work_log import FileWorkLogStore
+from pydantic_ai_pax.builtin_plugins.work_logs import WORK_LOGS
+from pydantic_ai_pax.config import Settings
+from pydantic_ai_pax.config.project_settings import ProjectSettings
+from pydantic_ai_pax.config.settings_store import SettingsStore
+from pydantic_ai_pax.plugins import HostEvent
 from pydantic_ai_pax.runtime import diff_review as module, git_diff
 from pydantic_ai_pax.runtime.diff_review import (
     DiffEntry,
@@ -33,6 +46,7 @@ from pydantic_ai_pax.runtime.diff_review import (
 )
 from pydantic_ai_pax.runtime.git_command import GitError
 from pydantic_ai_pax.runtime.git_diff import run_git_bounded, split_patches
+from pydantic_ai_pax.runtime.session_runtime import create_shell
 from tests.pax.test_web_changes import git
 
 
@@ -244,7 +258,9 @@ async def test_mnemonic_and_custom_diff_prefixes_keep_diffs_intact(repo: Path) -
 
 
 async def test_textconv_disabled_racy_git_and_isolated_git_env(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """`--no-textconv` skips configured textconv helpers, `temp_index` catches same-second edits, and `isolated` scopes env filtering."""
+    """`--no-textconv` skips configured textconv helpers, `temp_index` catches same-second edits, and both env scopes filter API keys."""
+    monkeypatch.delenv('GIT_TERMINAL_PROMPT', raising=False)
+    monkeypatch.delenv('GIT_OPTIONAL_LOCKS', raising=False)
     # Configured textconv command fails if executed; `/diffs` must skip it.
     (repo / '.gitattributes').write_text('*.py diff=failconv\n')
     git(repo, 'config', 'diff.failconv.textconv', 'false')
@@ -263,7 +279,7 @@ async def test_textconv_disabled_racy_git_and_isolated_git_env(repo: Path, monke
     racy_bundle = await load_review_bundle(repo, conversation_id='racy-1', persistent=True)
     assert [f.path for f in racy_bundle.uncommitted.files] == ['a.py']
 
-    # `isolated=False` keeps `changes.py`'s command/env; `isolated=True` adds API-key, fsmonitor, and stdin guards.
+    # Both scopes strip API keys; `isolated=True` adds prompt, lock, replace-ref, and stdin guards.
     captured: list[tuple[list[str], dict[str, str], object]] = []
 
     class _FakeCompleted:
@@ -285,10 +301,14 @@ async def test_textconv_disabled_racy_git_and_isolated_git_env(repo: Path, monke
     iso_cmd, iso_env, iso_stdin = captured[1]
     assert 'core.fsmonitor=false' in plain_cmd and 'log.showSignature=false' in plain_cmd
     assert f'core.hooksPath={os.devnull}' in plain_cmd and plain_stdin is None
-    assert plain_env['OPENAI_API_KEY'] == 'sk-test-secret'
+    assert 'OPENAI_API_KEY' not in plain_env
+    assert 'GIT_TERMINAL_PROMPT' not in plain_env and 'GIT_OPTIONAL_LOCKS' not in plain_env
+    assert 'GIT_NO_REPLACE_OBJECTS' not in plain_env
     assert 'core.fsmonitor=false' in iso_cmd and iso_stdin == subprocess.DEVNULL
     assert f'core.hooksPath={os.devnull}' in iso_cmd
+    assert 'safe.bareRepository=explicit' in plain_cmd and 'safe.bareRepository=explicit' in iso_cmd
     assert 'OPENAI_API_KEY' not in iso_env
+    assert iso_env['GIT_NO_REPLACE_OBJECTS'] == '1'
     assert iso_env['GIT_TERMINAL_PROMPT'] == '0' and iso_env['GIT_OPTIONAL_LOCKS'] == '0'
 
 
@@ -627,10 +647,28 @@ async def test_delete_checkpoint_skips_git_when_absent_and_handles_packed_reftab
     await delete_checkpoint(repo, 'never-reviewed')
     monkeypatch.undo()
 
+    # A bare repository's own folder, as a removed worktree's saved `repository` can be.
+    bare = tmp_path / 'bare.git'
+    git(repo, 'clone', '-q', '--bare', str(repo), str(bare))
+    git(bare, 'update-ref', checkpoint_ref('bare-conv'), git(bare, 'rev-parse', 'HEAD^{tree}').strip())
+    await delete_checkpoint(bare, 'bare-conv', is_git_dir=True)
+    assert git(bare, 'for-each-ref', checkpoint_ref('bare-conv')) == ''
+
     # Reftable repos (`.git/reftable`) fall through cleanly.
     (repo / '.git' / 'reftable').mkdir()
     await delete_checkpoint(repo, 'reftable-conv')
     (repo / '.git' / 'reftable').rmdir()
+
+
+async def test_a_bare_repository_is_used_only_when_named(repo: Path, tmp_path: Path) -> None:
+    """A bare repository is used only through `--git-dir`."""
+    bare = tmp_path / 'bare.git'
+    git(repo, 'clone', '-q', '--bare', str(repo), str(bare))
+
+    with pytest.raises(GitError, match='cannot use bare repository'):
+        await git_diff.run_git(bare, 'rev-parse', '--is-bare-repository')
+    named = await git_diff.run_git(bare, '--git-dir', str(bare), 'rev-parse', '--is-bare-repository')
+    assert named.strip() == b'true'
 
 
 async def test_bounded_patch_streaming_and_literal_pathspec_omission(
@@ -1581,3 +1619,53 @@ async def test_oversized_replacement_is_not_read(repo: Path, monkeypatch: pytest
     monkeypatch.setattr(Path, 'open', guard)
     bundle = await load_review_bundle(repo, conversation_id='large-replacement', persistent=True)
     assert bundle.uncommitted.files[0].note == 'Comparison limit reached; content change unknown.'
+
+
+async def test_deleting_a_conversation_drops_its_ref_and_work_logs_without_diffs_or_compaction(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Core deletion drops the review ref and work logs, even in a removed worktree with those plugins unloaded."""
+    worktree = tmp_path / 'wt'
+    git(repo, 'worktree', 'add', '-q', '-b', 'wt', str(worktree))
+    git(worktree, 'update-ref', checkpoint_ref('gone'), git(worktree, 'write-tree').strip())
+    settings_database = tmp_path / 'config' / 'config.db'
+    work_logs = settings_database.with_name(WORK_LOGS)
+    log = Path(FileWorkLogStore(work_logs).locate('gone'))
+    tasks = work_logs / hashlib.sha256(b'gone').hexdigest()
+    tasks.mkdir(parents=True)
+    log.touch()
+    checkout = GitCheckout(repository=str(repo / '.git'), name='repo', root=str(worktree))
+    await SqliteSessionStore(database=settings_database.with_name('sessions.db')).save(
+        summary=ConversationSummary(id='gone', workspace=str(worktree), checkout=checkout),
+        messages=[ModelRequest.user_text_prompt('hi'), ModelResponse(parts=[TextPart('hello')])],
+    )
+    git(repo, 'worktree', 'remove', str(worktree))
+    shell = create_shell(
+        Agent(TestModel()),
+        deps=None,
+        plugins=(),
+        usage_limits=None,
+        console=Console(file=io.StringIO()),
+        settings=Settings(model=None, session_namer=False),
+        store=SettingsStore(settings_database),
+        builtin_plugins=(),
+        project=ProjectSettings(),
+        workspace=tmp_path,
+        headless=True,
+    )
+    await shell.loader.load_all()
+    fire = shell.loader.fire
+    heard: list[bool] = []
+
+    async def record(event: HostEvent) -> None:
+        heard.append(await to_thread.run_sync(lambda: log.exists() and tasks.exists()))
+        await fire(event)
+
+    monkeypatch.setattr(shell.loader, 'fire', record)
+    try:
+        await shell.sessions.delete('gone')
+    finally:
+        await shell.close('exit')
+    assert git(repo, 'for-each-ref', checkpoint_ref('gone')) == ''
+    assert heard == [True]
+    assert not log.exists() and not tasks.exists()
