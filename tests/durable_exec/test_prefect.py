@@ -3531,6 +3531,20 @@ def test_cache_policy_keeps_a_set_pricing_provider_in_the_key():
     assert key_for(replace(response, pricing_provider='doubleword')) != key_for(response)
 
 
+def test_cache_policy_keeps_set_12h_cache_writes_in_the_key():
+    """Zero `cache_write_12h_tokens` stays out of a response's usage in the key, so keys computed before the field
+    was added hold; a set count stays in, as the cached response carries it.
+    """
+    cache_policy = PrefectAgentInputs()
+    mock_task_ctx = MagicMock()
+
+    def key_for(value: Any) -> str | None:
+        return cache_policy.compute_key(task_ctx=mock_task_ctx, inputs={'value': value}, flow_parameters={})
+
+    response = ModelResponse(parts=[TextPart('Paris.')], usage=RequestUsage(input_tokens=10, cache_write_tokens=8))
+    assert key_for(replace(response, usage=replace(response.usage, cache_write_12h_tokens=8))) != key_for(response)
+
+
 def test_cache_policy_keys_leave_out_a_responses_request_timing():
     """A response's `request_timestamp` and `duration` vary per run like its `timestamp`, so they stay out of the key.
 
