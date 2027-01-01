@@ -140,9 +140,18 @@ class _Unit:
 
     binary: bool
     text: str | None
-    data: bytes
+    data: bytes | None
+    """The raw bytes of a binary unit; `None` for text, which is encoded only when it spills."""
     value: ToolReturnContent
     suffix: str
+
+    @property
+    def byte_count(self) -> int:
+        """The unit's size in bytes, without encoding ASCII text (the common case)."""
+        if self.data is not None:
+            return len(self.data)
+        text = self.text or ''
+        return len(text) if text.isascii() else len(text.encode('utf-8', 'surrogatepass'))
 
     @property
     def attribute_prefix(self) -> str:
@@ -469,7 +478,7 @@ class ToolOutputLimits(AbstractCapability[AgentDepsT]):
         else:
             value_unit = self._make_unit(return_value, tool_name=call.tool_name, suffix='')
             new_value, value_handle = _text_and_handle(await self._reduce(ctx, call, bands, value_unit))
-            value_bytes = len(value_unit.data)
+            value_bytes = value_unit.byte_count
         content_text, content_handle = _text_and_handle(await self._reduce_content(ctx, call, bands, content))
 
         if new_value is None and content_text is None:
@@ -530,7 +539,7 @@ class ToolOutputLimits(AbstractCapability[AgentDepsT]):
         reduction = await self._reduce(ctx, call, bands, unit)
         if reduction is None:
             return None, None, 0
-        return [reduction.text, *files], reduction.handle, len(unit.data)
+        return [reduction.text, *files], reduction.handle, unit.byte_count
 
     def _assemble(
         self,
@@ -588,7 +597,7 @@ class ToolOutputLimits(AbstractCapability[AgentDepsT]):
             text = to_text(value)
         if self.strip_ansi:
             text = strip_ansi(text)
-        return _Unit(binary=False, text=text, data=text.encode('utf-8'), value=value, suffix=suffix)
+        return _Unit(binary=False, text=text, data=None, value=value, suffix=suffix)
 
     async def _reduce(
         self,
@@ -599,7 +608,7 @@ class ToolOutputLimits(AbstractCapability[AgentDepsT]):
     ) -> _Reduction | None:
         """Select a band for `unit` and apply it. Returns `None` when the unit passes through unchanged."""
         size = (
-            len(unit.data)
+            unit.byte_count
             if unit.binary
             else measure(unit.text or '', over_tokens=self.over_tokens, tokenizer=self.tokenizer)
         )
@@ -738,7 +747,7 @@ class ToolOutputLimits(AbstractCapability[AgentDepsT]):
     ) -> _Reduction | _Unreduced:
         key = self._handle_key(ctx, call, unit.suffix)
         # Text crosses the durable boundary as is; only binary needs base64 to travel as JSON.
-        if unit.binary:
+        if unit.data is not None:
             payload = base64.b64encode(unit.data).decode('ascii')
         else:
             assert unit.text is not None
@@ -1013,8 +1022,8 @@ def _is_ui_event(value: object) -> bool:
 def _build_spill_preview(handle: str, unit: _Unit, preview_chars: int, *, over_tokens: bool, read_hint: str) -> str:
     """Compose the model-visible spill stand-in: marker, sketch, and a head/tail preview."""
     if unit.binary:
-        size_description = f'{len(unit.data):,} bytes (binary)'
-        body = f'<{len(unit.data):,} bytes of binary data>'
+        size_description = f'{unit.byte_count:,} bytes (binary)'
+        body = f'<{unit.byte_count:,} bytes of binary data>'
         sketch = ''
     else:
         text = unit.text or ''
