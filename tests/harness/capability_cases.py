@@ -209,6 +209,12 @@ def _hosted_calls(cls: Callable[..., AbstractCapability[None]], tool: str) -> Ca
     return Calls(((tool, {}),), build=lambda _: [cls(client=hosted_server())])
 
 
+_FILE_EDIT_WRITES = ('workspace.write[notes.md 2fde1690838d]', 'workspace.write[notes.md 0d7da39ef814]')
+"""The writes of the `write_file` and `edit_file` calls in `_FILE_EDITS`, as `HarnessDurableEngineSuite` counts them."""
+
+_ECHO_HI_RUN = 'workspace.run[cd . || exit\necho hi]'
+"""The command `run_command` runs for `echo hi`, as `HarnessDurableEngineSuite` counts it."""
+
 _LOAD_ONCE_PATCH_STEP = 'DBOS.patch-pydantic_ai_harness:repo_context_load_once'
 """The DBOS patch step that gates `RepoContext` looking up each path once as it loads a run's files, asked before its
 other patches."""
@@ -1506,6 +1512,7 @@ CASES: dict[str, CapabilityCase] = {
         build=_workspace(Coder),
         calls=CALLS['Coder'],
         durable_steps=DurableSteps(
+            requests=_FILE_EDIT_WRITES,
             streams=True,
             # The bundled `Skills` asks its replay patches, which DBOS records as steps, before its workspace calls,
             # and `RepoContext` asks its own four (looking up each path once, nested-file authority, `.gitmodules` and
@@ -1876,6 +1883,7 @@ CASES: dict[str, CapabilityCase] = {
         calls=CALLS['Permissions'],
         # `write_file` runs in the workflow, and the denied push never reaches its activity.
         durable_steps=DurableSteps(
+            requests=(_FILE_EDIT_WRITES[0], _ECHO_HI_RUN),
             dbos=_workspace_steps(9),
             temporal=(*('capability__workspace__call',) * 8, 'toolset__shell__call_tool'),
             prefect=('Capability: workspace.call', 'Call Tool: write_file', 'Call Tool: run_command'),
@@ -2057,6 +2065,7 @@ CASES: dict[str, CapabilityCase] = {
         build=_workspace(FileSystem),
         calls=CALLS['FileSystem'],
         durable_steps=DurableSteps(
+            requests=_FILE_EDIT_WRITES,
             dbos=_workspace_steps(17),
             # `write_file` and `edit_file` run in the workflow, so their workspace calls are activities.
             temporal=(*('capability__workspace__call',) * 14, 'toolset__file_system__call_tool'),
@@ -2236,6 +2245,7 @@ CASES: dict[str, CapabilityCase] = {
         build=_workspace(Shell),
         calls=CALLS['Shell'],
         durable_steps=DurableSteps(
+            requests=(_ECHO_HI_RUN,),
             dbos=_workspace_steps(2),
             temporal=('capability__workspace__call', 'toolset__shell__call_tool'),
             prefect=('Capability: workspace.call', 'Call Tool: run_command'),
@@ -2584,6 +2594,10 @@ CASES: dict[str, CapabilityCase] = {
         build=_workspace(Macroscope),
         calls=CALLS['Macroscope'],
         durable_steps=DurableSteps(
+            requests=(
+                'workspace.run[sh -c \'command -v "$1" > /dev/null 2>&1 || exit 127\nexec env "$@"\' '
+                'sh ./macroscope codereview --raw --base main]',
+            ),
             dbos=_workspace_steps(2),
             temporal=('capability__workspace__call', 'toolset__macroscope__call_tool'),
             prefect=('Capability: workspace.call', 'Call Tool: run_macroscope_review'),
@@ -2706,7 +2720,12 @@ CASES: dict[str, CapabilityCase] = {
         build=_workspace(lambda: SmartSearch(model=TestModel())),
         calls=Calls((('smart_search', {'query': 'parse the config'}),), build=_smart_search),
         durable_steps=DurableSteps(
-            requests=('smart_search.judge',),
+            requests=(
+                'smart_search.judge',
+                'workspace.run[cd . || exit\ncommand -v rg > /dev/null 2>&1 || exit 127\n'
+                '{ rg --null --color=never --files --sort path --max-filesize 1048576; '
+                'echo "__harness_rg_status=$?" >&2; } | head -c 8388608]',
+            ),
             dbos=(*_workspace_steps(6), 'capability__smart_search.judge'),
             temporal=('capability__workspace__call', 'toolset__smart_search__call_tool'),
             prefect=('Capability: workspace.call', 'Call Tool: smart_search'),
