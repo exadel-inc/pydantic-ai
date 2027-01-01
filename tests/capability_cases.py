@@ -1181,14 +1181,20 @@ into the history itself: the contract's agent has no system prompt, so the appli
 NO_HOST_ACCESS = Contract(
     'no_host_access',
     applies=lambda _, case: case.calls is not None,
-    exempt=dict.fromkeys(
-        ('CapabilityCreation', 'DynamicOutput'),
-        Exempt(
-            "by design: it imports the model's code from its `directory`, a host path, into the agent's process, so "
-            'it writes there itself and refuses a run whose workspace is not a writable `LocalWorkspace` (its '
-            "README's Trust boundary)"
+    exempt={
+        **dict.fromkeys(
+            ('CapabilityCreation', 'DynamicOutput'),
+            Exempt(
+                "by design: it imports the model's code from its `directory`, a host path, into the agent's process, "
+                'so it writes there itself and refuses a run whose workspace is not a writable `LocalWorkspace` (its '
+                "README's Trust boundary)"
+            ),
         ),
-    ),
+        'Freehand': Exempt(
+            'by design: `restrict_metadata_dir` makes `.pydantic-ai-harness` owner-only with host I/O, only on a '
+            '`LocalWorkspaceBackend`, which the workspace has no operation for'
+        ),
+    },
 )
 """A capability that runs with a workspace reaches the host only through it: while its calls run, nothing but a
 workspace backend (`pydantic_ai.workspaces`) launches a process or touches a path in the workspace's directory.

@@ -116,6 +116,7 @@ from .capability_cases import (
     HOSTED_MCP_CONNECTION,
     hosted_server,
 )
+from .test_no_host_access import Tripwire, install_audit_hook, tripwires
 
 DepsT = TypeVar('DepsT')
 
@@ -410,77 +411,54 @@ async def test_a_system_voice_leak_breaks_sink(tmp_path: Path, monkeypatch: pyte
 _WORKSPACE_BACKENDS = os.path.dirname(pydantic_ai.workspaces.__file__) + os.sep
 """Where the workspace backends live: host access from a frame in here is the workspace's own."""
 
-_LAUNCHES = frozenset({'subprocess.Popen', 'os.system', 'os.posix_spawn', 'os.exec', 'os.spawn', 'os.fork'})
-"""Audit events that start a process on the host."""
 
-_TOUCHES = frozenset(
-    {'open', 'os.listdir', 'os.scandir', 'os.mkdir', 'os.remove', 'os.rmdir', 'os.rename', 'os.truncate', 'os.utime'}
-)
-"""Audit events whose first argument is a host path they read or change."""
+class _RunTripwire(Tripwire):
+    """A `Tripwire` on a run's directory, which a relative path joins the working directory to reach, and which a
+    workspace backend may touch."""
 
-_watched: list[tuple[str, str, list[str]]] = []
-"""While a run is inside `_tripwire`: the directory it watches, the directory a relative path is taken from, and
-what reached the host."""
+    def __init__(self, directory: Path) -> None:
+        super().__init__((os.path.realpath(directory),))
+        self.cwd = os.getcwd()
+        self.armed = True
 
+    def check(self, event: str, args: tuple[object, ...]) -> None:
+        tripped = len(self.trips)
+        super().check(event, args)
+        if len(self.trips) == tripped:
+            return
+        frame = sys._getframe(1)  # pyright: ignore[reportPrivateUsage]
+        while frame is not None:
+            if frame.f_code.co_filename.startswith(_WORKSPACE_BACKENDS):
+                del self.trips[tripped:]
+                return
+            frame = frame.f_back
 
-def _audit(event: str, args: tuple[object, ...]) -> None:
-    if not _watched:
-        return
-    directory, cwd, reached = _watched[-1]
-    if event in _LAUNCHES:
-        what = f'{event} {args[0]!r}' if args else event
-    elif event in _TOUCHES and args and isinstance(target := args[0], str | bytes):
+    def _check_path(self, event: str, target: str | bytes) -> None:
         # Not `os.path.abspath`, whose `os.getcwd` would block the event loop on every audited call.
-        path = os.path.normpath(os.path.join(cwd, os.fsdecode(target)))
-        if path != directory and not path.startswith(directory + os.sep):
-            return
-        what = f'{event} {path.replace(directory, "<dir>", 1)!r}'
-    else:
-        return
-    frame = sys._getframe(1)  # pyright: ignore[reportPrivateUsage]
-    while frame is not None:
-        if frame.f_code.co_filename.startswith(_WORKSPACE_BACKENDS):
-            return
-        frame = frame.f_back
-    reached.append(what)
-
-
-@cache
-def _install_audit_hook() -> None:
-    """An audit hook can't be removed, so the suite installs one, which watches only inside `_tripwire`."""
-    sys.addaudithook(_audit)
-
-
-@contextmanager
-def _tripwire(directory: Path, reached: list[str]) -> Generator[None]:
-    """Record in `reached` each process launched, and each path in `directory` touched, not by a workspace backend."""
-    _install_audit_hook()
-    _watched.append((os.path.realpath(directory), os.getcwd(), reached))
-    try:
-        yield
-    finally:
-        _watched.pop()
-
-
-def _supplies_workspace(capability: AbstractCapability[None]) -> bool:
-    return any(
-        type(leaf).get_workspace is not AbstractCapability.get_workspace for leaf in leaf_capabilities(capability)
-    )
+        super()._check_path(event, os.path.join(self.cwd, os.fsdecode(target)))
 
 
 async def _host_breaks(case: CapabilityCase, directory: Path) -> list[str] | None:
     """How `case`'s calls reach the host behind their workspace's back, or `None` when they run with no workspace."""
-    reached: list[str] = []
-    workspaces: list[AbstractCapability[None]] = []
+    tripwire: _RunTripwire | None = None
+    supplied = False
 
     @contextmanager
     def watch(capabilities: Sequence[AbstractCapability[None]]) -> Generator[None]:
-        workspaces.extend(capability for capability in capabilities if _supplies_workspace(capability))
-        with _tripwire(directory, reached):
+        nonlocal tripwire, supplied
+        supplied = _supplies_workspace(capabilities)
+        tripwire = _RunTripwire(directory)
+        install_audit_hook()
+        tripwires.append(tripwire)
+        try:
             yield
+        finally:
+            tripwires.remove(tripwire)
 
     await _run_calls(case, directory, watch=watch)
-    return sorted(set(reached)) if workspaces else None
+    assert tripwire is not None
+    root = tripwire.roots[0]
+    return sorted({f'{event} {what.replace(root, "<dir>", 1)}' for event, what in tripwire.trips}) if supplied else None
 
 
 @pytest.mark.parametrize('name', _cases(NO_HOST_ACCESS, runs_calls=True))
@@ -511,7 +489,7 @@ async def test_a_capability_that_reads_its_workspace_directory_itself_breaks_no_
         return [Toolset(FunctionToolset[None]([peek])), LocalWorkspace[None](directory)]
 
     case = CapabilityCase(Anonymous('built only here'), calls=Calls((('peek', {}),), build=build))
-    assert await _host_breaks(case, tmp_path / 'run') == ["open '<dir>/notes.txt'", "subprocess.Popen 'true'"]
+    assert await _host_breaks(case, tmp_path / 'run') == ['open <dir>/notes.txt', "subprocess.Popen ('true', ['true'])"]
 
 
 async def test_calls_through_the_workspace_do_not_break_no_host_access(tmp_path: Path) -> None:
