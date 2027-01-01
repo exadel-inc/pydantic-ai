@@ -1051,8 +1051,9 @@ Durable operations are identified by their capability's [`id`][pydantic_ai.capab
 ```python
 from dataclasses import dataclass
 
+from pydantic_ai_harness.temporal import TemporalDurability
+
 from pydantic_ai import Agent
-from pydantic_ai.durable_exec.temporal import TemporalDurability
 from pydantic_evals.evaluators import Evaluator, EvaluatorContext
 from pydantic_evals.online_capability import OnlineEvaluation
 

@@ -68,11 +68,11 @@ When the transport owns retrying, setting `max_retries` to `0` matters even for 
 When a durable engine owns retrying, configure its retry policy for model requests and turn the SDK's retries off. On Temporal:
 
 ```python {title="durable_retry_owner.py"}
+from pydantic_ai_harness.temporal import TemporalDurability
 from temporalio.common import RetryPolicy
 from temporalio.workflow import ActivityConfig
 
 from pydantic_ai import Agent
-from pydantic_ai.durable_exec.temporal import TemporalDurability
 
 agent = Agent(
     '{{ openai:medium }}',

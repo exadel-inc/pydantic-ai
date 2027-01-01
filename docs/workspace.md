@@ -497,9 +497,10 @@ Under [Temporal](harness/temporal.md), [DBOS](harness/dbos.md) or
 [Prefect](harness/prefect.md), attach the workspace capability next to the durability capability:
 
 ```python {title="durable_workspace.py"}
+from pydantic_ai_harness.temporal import TemporalDurability
+
 from pydantic_ai import Agent
 from pydantic_ai.capabilities import LocalWorkspace
-from pydantic_ai.durable_exec.temporal import TemporalDurability
 
 agent = Agent(
     '{{ anthropic:medium }}',

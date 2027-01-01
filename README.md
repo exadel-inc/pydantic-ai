@@ -136,11 +136,11 @@ uv add "pydantic-ai[temporal]"
 ```
 
 ```python
+from pydantic_ai_harness.temporal import PydanticAIWorkflow, TemporalDurability
 from temporalio import workflow
 
 from pydantic_ai import Agent
 from pydantic_ai.capabilities import WebFetch, WebSearch
-from pydantic_ai.durable_exec.temporal import PydanticAIWorkflow, TemporalDurability
 
 agent = Agent(
     'openai:gpt-6.1-sol',
