@@ -1192,8 +1192,30 @@ def _raise_escaped_tool_failed(error: MontyFailure, execution: RunCodeExecution,
     raise ToolFailed(content + reset_advice) from escaped
 
 
-def _runtime_failure_retry(error: MontyFailure, execution: RunCodeExecution, *, reset_advice: str) -> ModelRetry:
-    """Build the retry for an uncaught sandbox runtime error, including any session-reset advice."""
+def _missing_module_note(functions: Collection[str], modules: Collection[str]) -> str:
+    """Point code that imported a module the sandbox lacks at what the session provides instead."""
+    note = '\n\nThe sandbox can import only its built-in modules'
+    if modules:
+        note += f' and these host modules: {", ".join(f"`{name}`" for name in modules)}'
+    note += ', so other imports fail too.'
+    if functions:
+        note += f' Use the functions this session provides instead, which need no import: {", ".join(f"`{name}`" for name in functions)}.'
+    return note
+
+
+def _runtime_failure_retry(
+    error: MontyFailure,
+    execution: RunCodeExecution,
+    *,
+    reset_advice: str,
+    functions: Collection[str],
+    modules: Collection[str],
+) -> ModelRetry:
+    """Build the retry for an uncaught sandbox runtime error, including any session-reset advice.
+
+    `functions` and `modules` are the sandbox functions and host modules the session provides, listed when
+    the code imported a module the sandbox doesn't have so the model uses them instead of other imports.
+    """
     # Tool errors (e.g. a wrapped tool's `ModelRetry`) re-raise in the sandbox and surface
     # here if uncaught. Re-wrapping a `ModelRetry` is fine: the display keeps its message
     # and the model still gets a retry.
@@ -1207,6 +1229,8 @@ def _runtime_failure_retry(error: MontyFailure, execution: RunCodeExecution, *, 
         # would otherwise reconstruct from.
         message += _started_calls_note(execution)
     message += reset_advice
+    if 'ModuleNotFoundError' in error.exception_types:
+        message += _missing_module_note(functions, modules)
     if 'RuntimeError' in error.exception_types and re.fullmatch(r'suspension limit [0-9]+ exceeded', error.message):
         # Monty has no typed marker for this limit, and unlike a timeout it has a
         # traceback. Keep the advice conditional: a tool could raise the same text.
@@ -1869,6 +1893,7 @@ class CodeModeToolset(WrapperToolset[AgentDepsT]):
         execution: RunCodeExecution,
         *,
         fresh_repl: bool,
+        functions: Collection[str],
     ) -> MontyComplete | TurnComplete:
         """Run the snippet from `start`, turning a failure into the retry the model sees."""
         try:
@@ -1881,7 +1906,9 @@ class CodeModeToolset(WrapperToolset[AgentDepsT]):
             await run_state.reset()
             raise
         except BaseException as exc:
-            retry = await self._feed_failure_retry(exc, run_state, execution, fresh_repl=fresh_repl)
+            retry = await self._feed_failure_retry(
+                exc, run_state, execution, fresh_repl=fresh_repl, functions=functions
+            )
             if retry is None:
                 raise
             raise retry from exc
@@ -2022,7 +2049,9 @@ class CodeModeToolset(WrapperToolset[AgentDepsT]):
                 blocks_thread_wakeups=blocks_thread_wakeups,
                 value_names=tool.value_names,
             )
-            return await self._feed(executor(portal=portal), start, run_state, execution, fresh_repl=fresh_repl)
+            return await self._feed(
+                executor(portal=portal), start, run_state, execution, fresh_repl=fresh_repl, functions=callable_defs
+            )
 
         try:
             completed = await run_feed()
@@ -2062,7 +2091,13 @@ class CodeModeToolset(WrapperToolset[AgentDepsT]):
         return f'\n\n{advice}'
 
     async def _feed_failure_retry(
-        self, error: BaseException, run_state: MontyRunState, execution: RunCodeExecution, *, fresh_repl: bool
+        self,
+        error: BaseException,
+        run_state: MontyRunState,
+        execution: RunCodeExecution,
+        *,
+        fresh_repl: bool,
+        functions: Collection[str],
     ) -> ModelRetry | None:
         """Reset the session a failed feed left unusable and build the retry to raise for it.
 
@@ -2088,12 +2123,21 @@ class CodeModeToolset(WrapperToolset[AgentDepsT]):
             case 'typing':
                 # Typing errors can only come from the fresh-feed check above.
                 await run_state.reset()
-                return ModelRetry(f'Type error in code:\n{capture.prepend_to(failure.display)}')
+                message = f'Type error in code:\n{capture.prepend_to(failure.display)}'
+                if 'error[import-not-found]' in failure.display:
+                    message += _missing_module_note(functions, list(self.external_modules or ()))
+                return ModelRetry(message)
             case 'runtime':
                 run_state.has_executed_feed = True
                 reset_advice = await self._reset_for_runtime_error(failure, run_state)
                 _raise_escaped_tool_failed(failure, execution, reset_advice=reset_advice)
-                return _runtime_failure_retry(failure, execution, reset_advice=reset_advice)
+                return _runtime_failure_retry(
+                    failure,
+                    execution,
+                    reset_advice=reset_advice,
+                    functions=functions,
+                    modules=list(self.external_modules or ()),
+                )
             case 'not_stored':
                 # Retrying soon would meet the same refusal, so the run fails with the reason.
                 await run_state.reset()
