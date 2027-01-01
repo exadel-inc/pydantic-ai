@@ -117,6 +117,8 @@ class FakeChrome:
     """Driver JS ops that throw in the page, answered with `exceptionDetails`."""
     mouse_dialog: str | None = None
     """Dialog type `FakeChrome` opens on the first `mousePressed`, or `None` to open none."""
+    mouse_dialog_message: str = 'Continue?'
+    """The message the page writes in the dialog `mouse_dialog` opens."""
     dialog_answers: list[bool] = field(default_factory=list[bool])
     """How each dialog opened by `mouse_dialog` or `op_dialogs` was answered."""
     op_dialogs: dict[str, str] = field(default_factory=dict[str, str])
@@ -349,7 +351,7 @@ class FakeChrome:
             answered, _ = self._dialog_answer = (anyio.Event(), self.dialog_answers)
             await self._event(
                 'Page.javascriptDialogOpening',
-                {'type': dialog_type, 'message': 'Continue?'},
+                {'type': dialog_type, 'message': self.mouse_dialog_message},
                 session_id,
             )
             await answered.wait()
