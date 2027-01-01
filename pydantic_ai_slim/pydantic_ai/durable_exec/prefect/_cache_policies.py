@@ -39,6 +39,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.tools import RunContext, ToolDefinition
+from pydantic_ai.usage import RequestUsage
 
 from ._request_settings import dispatched_request_settings
 
@@ -390,8 +391,8 @@ def _unset_newer_fields(obj: object) -> frozenset[str]:
     if isinstance(obj, WorkspaceCall) and not obj.destination:
         # Only `move` and `copy` set it.
         unset.add('destination')
-    if isinstance(obj, ModelResponse) and obj.pricing_provider is None:
-        unset.add('pricing_provider')
+    if isinstance(obj, ModelResponse | RequestUsage):
+        unset |= _unset_newer_pricing_fields(obj)
     if isinstance(obj, ToolDefinition):
         unset |= _unset_newer_tool_definition_fields(obj)
     if isinstance(obj, ToolReturnPart) and obj.answered_by is None:
@@ -401,6 +402,13 @@ def _unset_newer_fields(obj: object) -> frozenset[str]:
     if isinstance(obj, _CapabilityInstructionPart):
         unset |= _unset_lowered_system_prompt_fields(obj)
     return frozenset(unset)
+
+
+def _unset_newer_pricing_fields(obj: ModelResponse | RequestUsage) -> set[str]:
+    """The fields of `_unset_newer_fields` that a response and its usage carry for pricing."""
+    if isinstance(obj, ModelResponse):
+        return {'pricing_provider'} if obj.pricing_provider is None else set()
+    return {'cache_write_12h_tokens'} if not obj.cache_write_12h_tokens else set()
 
 
 def _unset_compaction_survival_fields(obj: CapabilityPart | CompactionSurvival) -> set[str]:

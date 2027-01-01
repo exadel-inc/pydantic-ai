@@ -144,6 +144,11 @@ class UsageBase:
 
     Anthropic bills these at a higher rate than five-minute writes, which make up the rest of `cache_write_tokens`.
     """
+    cache_write_12h_tokens: int = 0
+    """Number of tokens written to the cache with a 12-hour TTL. Included in `cache_write_tokens`.
+
+    OpenAI bills these at a higher rate than 30-minute writes, which make up the rest of `cache_write_tokens`.
+    """
     cache_read_tokens: int = 0
     """Number of tokens read from the cache, across all modalities (includes `cache_audio_read_tokens`).
 
